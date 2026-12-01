@@ -1,0 +1,67 @@
+name: TLabtool Science Video Factory (2-Way Drive Auto Render)
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_dir:
+        description: 'Tên thư mục tập phim trên Google Drive (vd: Tap_03_Three_Impossible_Geometry)'
+        required: true
+        default: 'Tap_03_Three_Impossible_Geometry'
+      draft_mode:
+        description: 'Chạy nháp 720p siêu nhanh?'
+        required: false
+        default: 'false'
+
+jobs:
+  drive-to-render-to-drive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg, Fonts, rclone & Python deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core rclone
+          pip install -U edge-tts gTTS opencv-python-headless pillow numpy
+
+      - name: Configure rclone from GitHub Secret
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "ERROR: Chưa tạo Secret RCLONE_CONF trong GitHub Repo Settings -> Secrets -> Actions!"
+            exit 1
+          fi
+          mkdir -p ~/.config/rclone
+          printf "%s\n" "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+
+      - name: Pull episode assets directly from Google Drive (No manual ZIP needed!)
+        env:
+          EP_DIR: ${{ github.event.inputs.episode_dir }}
+        run: |
+          mkdir -p "work/${EP_DIR}"
+          rclone copy "gdrive:1. CÁ NHÂN/video AI/${EP_DIR}/" "work/${EP_DIR}/" \
+            --exclude "output/**" --exclude "cache_clips/**" --exclude "*.ipynb" --transfers=6 -v
+
+      - name: Render Dark Editorial Episode + 5 Shorts (O(N) Turbo)
+        env:
+          EP_DIR: ${{ github.event.inputs.episode_dir }}
+        run: |
+          FLAG=""
+          if [ "${{ github.event.inputs.draft_mode }}" = "true" ]; then FLAG="--draft"; fi
+          SCRIPT="work/${EP_DIR}/github_factory/render_episode.py"
+          if [ ! -f "$SCRIPT" ]; then SCRIPT="render_episode.py"; fi
+          python3 "$SCRIPT" --episode_dir "work/${EP_DIR}" $FLAG
+
+      - name: Push rendered output/ directly back to Google Drive (0 MB Artifact)
+        env:
+          EP_DIR: ${{ github.event.inputs.episode_dir }}
+        run: |
+          rclone copy "work/${EP_DIR}/output/" "gdrive:1. CÁ NHÂN/video AI/${EP_DIR}/output/" \
+            --transfers=4 --stats-one-line -v
+          echo "HOÀN TẤT 100%! Kiểm tra Google Drive -> 1. CÁ NHÂN/video AI/${EP_DIR}/output/"
