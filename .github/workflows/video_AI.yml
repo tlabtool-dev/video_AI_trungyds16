@@ -1,0 +1,114 @@
+name: TLabtool Science Video Factory (2-Way Drive Auto Render — Multi-Folder Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_dir:
+        description: '1 hoặc nhiều thư mục cách nhau bằng dấu phẩy (vd: Trailer_Season_1,Tap_04_Fermat_Last_Theorem)'
+        required: true
+        default: 'Trailer_Season_1'
+      draft_mode:
+        description: 'Chạy nháp 720p siêu nhanh?'
+        required: false
+        default: 'false'
+
+jobs:
+  plan-folders:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.split.outputs.matrix }}
+    steps:
+      - id: split
+        env:
+          RAW_DIRS: ${{ github.event.inputs.episode_dir }}
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          raw = os.environ.get("RAW_DIRS", "")
+          dirs = [d.strip().strip("/") for d in raw.split(",") if d.strip()]
+          print("Target folders:", dirs)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={json.dumps(dirs)}\n")
+          EOF
+
+  drive-to-render-to-drive:
+    needs: plan-folders
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        ep_dir: ${{ fromJson(needs.plan-folders.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg, Fonts, rclone & Python deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-noto-core rclone
+          pip install -U edge-tts gTTS opencv-python-headless pillow numpy
+
+      - name: Configure rclone from GitHub Secret
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "ERROR: Chưa tạo Secret RCLONE_CONF trong GitHub Repo Settings -> Secrets -> Actions!"
+            exit 1
+          fi
+          mkdir -p ~/.config/rclone
+          printf "%s\n" "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+
+      - name: Pull episode assets from Drive (Auto-detect MyDrive / video_AI_trungyds16 / SharedWithMe)
+        env:
+          EP_DIR: ${{ matrix.ep_dir }}
+        run: |
+          mkdir -p "work/${EP_DIR}"
+
+          if rclone lsf --drive-shared-with-me "gdrive:video_AI_trungyds16/${EP_DIR}/" >/dev/null 2>&1; then
+            echo "DRIVE_FLAGS=--drive-shared-with-me" >> "$GITHUB_ENV"
+            echo "REMOTE_EP_PATH=gdrive:video_AI_trungyds16/${EP_DIR}" >> "$GITHUB_ENV"
+            rclone copy --drive-shared-with-me "gdrive:video_AI_trungyds16/${EP_DIR}/" "work/${EP_DIR}/" \
+              --exclude "output/**" --exclude "cache_clips/**" --exclude "*.ipynb" --transfers=6 -v
+
+          elif rclone lsf "gdrive:1. CÁ NHÂN/video AI/${EP_DIR}/" >/dev/null 2>&1; then
+            echo "DRIVE_FLAGS=" >> "$GITHUB_ENV"
+            echo "REMOTE_EP_PATH=gdrive:1. CÁ NHÂN/video AI/${EP_DIR}" >> "$GITHUB_ENV"
+            rclone copy "gdrive:1. CÁ NHÂN/video AI/${EP_DIR}/" "work/${EP_DIR}/" \
+              --exclude "output/**" --exclude "cache_clips/**" --exclude "*.ipynb" --transfers=6 -v
+
+          elif rclone lsf --drive-shared-with-me "gdrive:${EP_DIR}/" >/dev/null 2>&1; then
+            echo "DRIVE_FLAGS=--drive-shared-with-me" >> "$GITHUB_ENV"
+            echo "REMOTE_EP_PATH=gdrive:${EP_DIR}" >> "$GITHUB_ENV"
+            rclone copy --drive-shared-with-me "gdrive:${EP_DIR}/" "work/${EP_DIR}/" \
+              --exclude "output/**" --exclude "cache_clips/**" --exclude "*.ipynb" --transfers=6 -v
+
+          else
+            echo "ERROR: Không tìm thấy thư mục '${EP_DIR}' trong video_AI_trungyds16 (Shared with me) lẫn 1. CÁ NHÂN/video AI!"
+            exit 1
+          fi
+
+      - name: Render Episode (Universal v7.4 / Bridge Auto-Detect)
+        env:
+          EP_DIR: ${{ matrix.ep_dir }}
+        run: |
+          FLAG=""
+          if [ "${{ github.event.inputs.draft_mode }}" = "true" ]; then FLAG="--draft"; fi
+          SCRIPT="work/${EP_DIR}/github_factory/render_episode.py"
+          if [ ! -f "$SCRIPT" ]; then SCRIPT="work/${EP_DIR}/code/render_factory.py"; fi
+          if [ ! -f "$SCRIPT" ]; then SCRIPT="render_episode.py"; fi
+          python3 "$SCRIPT" --episode_dir "work/${EP_DIR}" $FLAG
+
+      - name: Push rendered output/ directly back to exact source folder
+        env:
+          EP_DIR: ${{ matrix.ep_dir }}
+        run: |
+          rclone copy ${DRIVE_FLAGS} "work/${EP_DIR}/output/" "${REMOTE_EP_PATH}/output/" \
+            --transfers=4 --stats-one-line -v
+          echo "HOÀN TẤT 100% cho ${EP_DIR} -> ${REMOTE_EP_PATH}/output/"
