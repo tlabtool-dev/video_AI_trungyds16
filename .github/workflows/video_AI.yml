@@ -215,14 +215,6 @@ jobs:
               --retries=5 --retries-sleep=5s --stats=0
           fi
 
-      - name: Restore cached Share_Core assets
-        uses: actions/cache@v4
-        with:
-          path: work/shared_core
-          key: share-core-${{ env.SHARE_CORE_FOLDER_ID }}-${{ hashFiles('work/**/manifest.json', 'work/**/remaster_config.json') }}
-          restore-keys: |
-            share-core-${{ env.SHARE_CORE_FOLDER_ID }}-
-
       - name: Selective Share_Core Sync (Multi-Account + Outro + Shared Loops)
         run: |
           mkdir -p work/shared_core
