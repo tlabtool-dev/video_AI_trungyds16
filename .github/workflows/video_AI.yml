@@ -153,6 +153,11 @@ jobs:
               candidates = [
                   (f"gdrive:1. CÁ NHÂN/video AI/{rel_path}", []),
                   (f"gdrive:1. CÁ NHÂN/video AI/Season_III/{rel_path}", []),
+                  (f"gdrive:{rel_path}", ["--drive-root-folder-id=1AAkgdYE7FByO--zJs6DS7C7f0lrBYlsp"]),
+                  (f"gdrive:{rel_path}", ["--drive-root-folder-id=1UaJ3sgPj0U49wpDsh0CIrD2kqnSuuA_i"]),
+                  (f"gdrive:Season_III/{rel_path}", ["--drive-root-folder-id=1UaJ3sgPj0U49wpDsh0CIrD2kqnSuuA_i"]),
+                  (f"gdrive:{rel_path}", ["--drive-root-folder-id=1QPUtHIHpRZk0S3UTJ0frepyD3WkPDjvw"]),
+                  (f"gdrive:Season_III/{rel_path}", ["--drive-root-folder-id=1QPUtHIHpRZk0S3UTJ0frepyD3WkPDjvw"]),
                   (f"gdrive:video AI/{rel_path}", ["--drive-shared-with-me"]),
                   (f"gdrive:video AI/Season_III/{rel_path}", ["--drive-shared-with-me"]),
                   (f"gdrive:video_AI_trungyds16/{rel_path}", ["--drive-shared-with-me"]),
@@ -255,7 +260,7 @@ jobs:
           SCRIPT="${LOCAL_EP_DIR}/github_factory/render_episode.py"
           if [ ! -f "$SCRIPT" ]; then SCRIPT="${LOCAL_EP_DIR}/code/render_factory.py"; fi
           if [ ! -f "$SCRIPT" ]; then SCRIPT="render_episode.py"; fi
-          python3 "$SCRIPT" --episode_dir "${LOCAL_EP_DIR}" $FLAG
+          python3 "$SCRIPT" --episode_dir "${LOCAL_EP_DIR}" --share_core_dir "work/shared_core" $FLAG
 
       - name: Generate 30-Frame Visual QC Contact Sheet (Fast-Seek)
         run: |
