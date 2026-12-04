@@ -334,6 +334,8 @@ jobs:
             OUT_DEST="${EP_RCLONE_REMOTE%/}/output/"
           fi
           eval rclone copy "${LOCAL_EP_DIR}/output/" "\"${OUT_DEST}\"" ${EP_RCLONE_FLAGS} \
-            --transfers=4 --checkers=8 --retries=5 --low-level-retries=10 --retries-sleep=5s \
+            --drive-chunk-size 256M --transfers=1 --checkers=2 \
+            --tpslimit 2 --tpslimit-burst 2 --drive-pacer-min-sleep 200ms \
+            --retries=8 --low-level-retries=15 --retries-sleep=30s \
             --stats=60s --stats-one-line
           echo "Render & Drive sync completed!"
