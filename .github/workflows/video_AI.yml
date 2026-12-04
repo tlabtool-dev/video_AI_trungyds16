@@ -1,0 +1,335 @@
+name: TLabtool Science Video Factory v9.1 (Unified Public Dual-Drive)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-${{ github.event.inputs.episode_dir }}
+  cancel-in-progress: false
+
+env:
+  SHARE_CORE_FOLDER_ID: '1jvfBX7efEKBHl2ckzwqs6DedorKPb26h'
+  FACTORY_V7_FOLDER_ID: '1kB7mKG6025KeBpi4v8LxmPyekbwb10sw'
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_dir:
+        description: 'Tên tập, đường dẫn lồng (Season_III/Ep19...), TenTap::ID hoặc DRIVE_FOLDER_ID (nhiều tập cách dấu phẩy)'
+        required: true
+        default: 'Tap_06_Ramanujan'
+      draft_mode:
+        description: 'Chạy nháp 720p siêu nhanh?'
+        required: false
+        type: boolean
+        default: false
+      skip_preflight:
+        description: 'Bỏ qua Pre-Flight Check (Marathon tự động bỏ qua)'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  plan-folders:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.split.outputs.matrix }}
+    steps:
+      - id: split
+        env:
+          RAW_DIRS: ${{ github.event.inputs.episode_dir }}
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          raw = os.environ.get("RAW_DIRS", "")
+          dirs = [d.strip() for d in raw.split(",") if d.strip()]
+          print(f"Queued {len(dirs)} target spec(s).")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={json.dumps(dirs)}\n")
+          EOF
+
+  drive-to-render-to-drive:
+    needs: plan-folders
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        ep_spec: ${{ fromJson(needs.plan-folders.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache Python packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-3.11-tlabtool-v1
+          restore-keys: |
+            ${{ runner.os }}-pip-3.11-
+
+      - name: Install missing system & Python dependencies
+        run: |
+          PKGS=""
+          command -v ffmpeg >/dev/null 2>&1 || PKGS="$PKGS ffmpeg"
+          command -v rclone >/dev/null 2>&1 || PKGS="$PKGS rclone"
+          dpkg -s fonts-dejavu-core >/dev/null 2>&1 || PKGS="$PKGS fonts-dejavu-core"
+          dpkg -s fonts-noto-core >/dev/null 2>&1 || PKGS="$PKGS fonts-noto-core"
+          if [ -n "$PKGS" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq $PKGS
+          fi
+          pip install -q edge-tts gTTS opencv-python-headless pillow numpy
+
+      - name: Configure rclone from GitHub Secret
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          python3 - << 'EOF'
+          import configparser, os
+          from pathlib import Path
+
+          conf_raw = os.environ.get("RCLONE_CONF", "").strip()
+          if not conf_raw:
+              raise SystemExit("ERROR: Missing GitHub Secret RCLONE_CONF in Settings -> Secrets -> Actions!")
+
+          conf_dir = Path.home() / ".config" / "rclone"
+          conf_dir.mkdir(parents=True, exist_ok=True)
+          conf_path = conf_dir / "rclone.conf"
+          conf_path.write_text(conf_raw + "\n", encoding="utf-8")
+
+          cp = configparser.ConfigParser(interpolation=None)
+          cp.read(conf_path, encoding="utf-8")
+          sections = cp.sections()
+          if not sections:
+              raise SystemExit("ERROR: RCLONE_CONF has no valid remote sections.")
+          if "gdrive" not in cp:
+              cp["gdrive"] = dict(cp[sections[0]])
+              with conf_path.open("w", encoding="utf-8") as f:
+                  cp.write(f)
+          os.chmod(conf_path, 0o600)
+          print("Configured rclone remote alias 'gdrive:' cleanly.")
+          EOF
+
+      - name: Resolve & Pull Episode (2-Drive Auto-Detect + Folder-ID)
+        env:
+          EP_SPEC: ${{ matrix.ep_spec }}
+        run: |
+          python3 - << 'EOF'
+          import os, re, shlex, subprocess, sys
+          from pathlib import Path
+
+          spec = os.environ["EP_SPEC"].strip().strip("/")
+          folder_id = ""
+          rel_path = spec
+
+          if "::" in spec:
+              name_part, fid_part = spec.split("::", 1)
+              rel_path = name_part.strip().strip("/")
+              folder_id = fid_part.strip()
+          elif re.fullmatch(r"[A-Za-z0-9_-]{25,60}", spec) and not spec.startswith(("Tap_", "Ep", "S1_", "Season")):
+              folder_id = spec
+              rel_path = f"ep_{spec[:10]}"
+
+          safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(rel_path).name or "episode")
+          local_ep_dir = f"work/{safe_name}"
+          Path(local_ep_dir).mkdir(parents=True, exist_ok=True)
+
+          def probe(remote_path: str, extra_flags: list[str]) -> bool:
+              cmd = ["rclone", "lsf", remote_path, *extra_flags, "--max-depth", "1"]
+              res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+              return res.returncode == 0 and bool(res.stdout.strip())
+
+          chosen = None
+          if folder_id:
+              if probe("gdrive:", [f"--drive-root-folder-id={folder_id}"]):
+                  chosen = ("gdrive:", [f"--drive-root-folder-id={folder_id}"])
+          else:
+              candidates = [
+                  (f"gdrive:1. CÁ NHÂN/video AI/{rel_path}", []),
+                  (f"gdrive:1. CÁ NHÂN/video AI/Season_III/{rel_path}", []),
+                  (f"gdrive:video AI/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video AI/Season_III/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video_AI_trungyds16/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video_AI_trungyds16/Season_III/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video AI/{rel_path}", []),
+                  (f"gdrive:{rel_path}", []),
+                  (f"gdrive:Season_III/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:{rel_path}", ["--drive-shared-with-me"]),
+              ]
+              for rpath, flags in candidates:
+                  if probe(rpath, flags):
+                      chosen = (rpath, flags)
+                      break
+
+          if not chosen:
+              print(f"ERROR: Could not locate Drive episode folder for '{safe_name}' across MyDrive or Shared-with-Me.", file=sys.stderr)
+              sys.exit(1)
+
+          remote_src, extra_flags = chosen
+          print(f"[Resolved Drive Source] -> {local_ep_dir} (shared={'--drive-shared-with-me' in extra_flags})")
+
+          copy_cmd = [
+              "rclone", "copy", remote_src, f"{local_ep_dir}/",
+              *extra_flags,
+              "--exclude", "output/**",
+              "--exclude", "cache_clips/**",
+              "--exclude", "*.ipynb",
+              "--exclude", "_old_*",
+              "--exclude", "*_bak*",
+              "--exclude", "*_dup*",
+              "--exclude", "_backup_v1/**",
+              "--exclude", "_Archive_Legacy/**",
+              "--transfers=8", "--checkers=16", "--fast-list",
+              "--retries=5", "--low-level-retries=10", "--retries-sleep=5s",
+              "--stats=60s", "--stats-one-line",
+          ]
+          subprocess.run(copy_cmd, check=True)
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as envf:
+              envf.write(f"LOCAL_EP_DIR={local_ep_dir}\n")
+              envf.write(f"EP_RCLONE_REMOTE={remote_src}\n")
+              envf.write(f"EP_RCLONE_FLAGS={' '.join(shlex.quote(x) for x in extra_flags)}\n")
+          EOF
+
+      - name: Ensure v9.1 Smart Factory helper scripts are available
+        run: |
+          mkdir -p tools
+          if [ -f "preflight_check.py" ]; then cp preflight_check.py tools/; fi
+          if [ -f "sync_share_core_selective.py" ]; then cp sync_share_core_selective.py tools/; fi
+          if [ ! -f "tools/preflight_check.py" ] || [ ! -f "tools/sync_share_core_selective.py" ]; then
+            rclone copy "gdrive:" tools/ \
+              --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
+              --include "preflight_check.py" \
+              --include "sync_share_core_selective.py" \
+              --retries=5 --retries-sleep=5s --stats=0
+          fi
+
+      - name: Restore cached Share_Core assets
+        uses: actions/cache@v4
+        with:
+          path: work/shared_core
+          key: share-core-${{ env.SHARE_CORE_FOLDER_ID }}-${{ hashFiles('work/**/manifest.json', 'work/**/remaster_config.json') }}
+          restore-keys: |
+            share-core-${{ env.SHARE_CORE_FOLDER_ID }}-
+
+      - name: Selective Share_Core Sync (Multi-Account + Outro + Shared Loops)
+        run: |
+          mkdir -p work/shared_core
+          rclone copy "gdrive:" work/shared_core/ --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" --include "BROLL_USAGE_LEDGER.json" --retries=5 --retries-sleep=5s --stats=0 || true
+          python3 tools/sync_share_core_selective.py \
+            --episode_dir "${LOCAL_EP_DIR}" \
+            --dest_dir "${LOCAL_EP_DIR}/code/assets" \
+            --staging_dir "work/shared_core" \
+            --share_core_id "${SHARE_CORE_FOLDER_ID}"
+
+      - name: Pre-Flight Validation Gate (Fail-Fast in ~10s)
+        env:
+          SKIP_PREFLIGHT: ${{ github.event.inputs.skip_preflight }}
+        run: |
+          if [ "$SKIP_PREFLIGHT" = "true" ]; then
+            echo "INFO: Pre-Flight skipped by input flag."
+            exit 0
+          fi
+          EP_BASE="$(basename "${LOCAL_EP_DIR}")"
+          if [[ "$EP_BASE" == *Marathon* || "$EP_BASE" == *Complete_Movie* ]] && [ ! -f "${LOCAL_EP_DIR}/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/remaster_config.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/remaster_config.json" ]; then
+            echo "INFO: Detected Season Marathon stitcher (${EP_BASE}); skipping episode-only preflight_check.py."
+          else
+            python3 tools/preflight_check.py \
+              --episode_dir "${LOCAL_EP_DIR}" \
+              --shared_core_dir "work/shared_core" \
+              --fix
+          fi
+
+      - name: Render Episode
+        env:
+          DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
+        run: |
+          FLAG=""
+          if [ "$DRAFT_MODE" = "true" ]; then FLAG="--draft"; fi
+          SCRIPT="${LOCAL_EP_DIR}/github_factory/render_episode.py"
+          if [ ! -f "$SCRIPT" ]; then SCRIPT="${LOCAL_EP_DIR}/code/render_factory.py"; fi
+          if [ ! -f "$SCRIPT" ]; then SCRIPT="render_episode.py"; fi
+          python3 "$SCRIPT" --episode_dir "${LOCAL_EP_DIR}" $FLAG
+
+      - name: Generate 30-Frame Visual QC Contact Sheet (Fast-Seek)
+        run: |
+          python3 - << 'EOF'
+          import os, subprocess, tempfile
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
+
+          out_dir = Path(os.environ["LOCAL_EP_DIR"]) / "output"
+          cands = sorted(out_dir.glob("*_Full_EN*.mp4"))
+          if not cands:
+              print("INFO: No Full_EN MP4 found in output/; skipping QC contact sheet.")
+          else:
+              vid = cands[0]
+              dur_str = subprocess.check_output(
+                  ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(vid)],
+                  text=True, encoding="utf-8", errors="replace",
+              ).strip()
+              dur = max(1.0, float(dur_str or "60.0"))
+              qc_jpg = out_dir / "QC_Contact_Sheet.jpg"
+              tw, th, cols, rows, pad = 480, 270, 5, 6, 4
+              sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (0, 0, 0))
+              font = None
+              for fp in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+                  if Path(fp).exists():
+                      font = ImageFont.truetype(fp, 18)
+                      break
+              if font is None:
+                  font = ImageFont.load_default()
+              with tempfile.TemporaryDirectory() as tmpdir:
+                  for idx in range(cols * rows):
+                      ts = min(max(0.0, dur - 0.5), (idx + 0.5) * dur / (cols * rows))
+                      tile_path = Path(tmpdir) / f"tile_{idx:02d}.jpg"
+                      subprocess.run(
+                          [
+                              "ffmpeg", "-y", "-v", "error", "-ss", f"{ts:.2f}", "-i", str(vid),
+                              "-frames:v", "1",
+                              "-vf", f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black",
+                              "-q:v", "3", str(tile_path),
+                          ],
+                          check=False, encoding="utf-8", errors="replace",
+                      )
+                      if tile_path.exists():
+                          with Image.open(tile_path) as im:
+                              tile = im.convert("RGB")
+                      else:
+                          tile = Image.new("RGB", (tw, th), (20, 20, 20))
+                      draw = ImageDraw.Draw(tile)
+                      total_s = int(round(ts))
+                      hh, rem = divmod(total_s, 3600)
+                      mm, ss = divmod(rem, 60)
+                      lbl = f"{hh:02d}:{mm:02d}:{ss:02d}"
+                      bbox = draw.textbbox((0, 0), lbl, font=font)
+                      bw, bh = bbox[2] - bbox[0] + 10, bbox[3] - bbox[1] + 8
+                      draw.rectangle([8, 8, 8 + bw, 8 + bh], fill=(0, 0, 0))
+                      draw.text((13, 11), lbl, fill=(255, 255, 255), font=font)
+                      r_idx, c_idx = divmod(idx, cols)
+                      x = pad + c_idx * (tw + pad)
+                      y = pad + r_idx * (th + pad)
+                      sheet.paste(tile, (x, y))
+              sheet.save(qc_jpg, quality=90)
+              print(f"QC Contact Sheet generated successfully ({dur/60:.1f} min video).")
+          EOF
+
+      - name: Push rendered output/ back to Google Drive (0 MB Artifact)
+        run: |
+          if [ "${EP_RCLONE_REMOTE}" = "gdrive:" ]; then
+            OUT_DEST="gdrive:output/"
+          else
+            OUT_DEST="${EP_RCLONE_REMOTE%/}/output/"
+          fi
+          eval rclone copy "${LOCAL_EP_DIR}/output/" "\"${OUT_DEST}\"" ${EP_RCLONE_FLAGS} \
+            --drive-chunk-size 256M --transfers=1 --checkers=2 \
+            --tpslimit 2 --tpslimit-burst 2 --drive-pacer-min-sleep 200ms \
+            --retries=8 --low-level-retries=15 --retries-sleep=30s \
+            --stats=60s --stats-one-line
+          echo "Render & Drive sync completed!"
