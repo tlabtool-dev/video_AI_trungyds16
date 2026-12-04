@@ -178,7 +178,8 @@ jobs:
               "--exclude", "*_dup*",
               "--exclude", "_backup_v1/**",
               "--exclude", "_Archive_Legacy/**",
-              "--transfers=6", "--stats=60s", "--stats-one-line",
+              "--transfers=6", "--retries=5", "--low-level-retries=10", "--retries-sleep=5s",
+              "--stats=60s", "--stats-one-line",
           ]
           subprocess.run(copy_cmd, check=True)
 
@@ -317,7 +318,11 @@ jobs:
           else
             OUT_DEST="${EP_RCLONE_REMOTE%/}/output/"
           fi
-          eval rclone copy "${LOCAL_EP_DIR}/output/" "\"${OUT_DEST}\"" ${EP_RCLONE_FLAGS} --transfers=4 --stats=60s --stats-one-line
+          eval rclone copy "${LOCAL_EP_DIR}/output/" "\"${OUT_DEST}\"" ${EP_RCLONE_FLAGS} \
+            --drive-chunk-size 256M --transfers=1 --checkers=2 \
+            --tpslimit 2 --tpslimit-burst 2 --drive-pacer-min-sleep 200ms \
+            --retries=8 --low-level-retries=15 --retries-sleep=30s \
+            --stats=60s --stats-one-line
           echo "Render & Drive sync completed!"
 
       - name: Optional Auto-Schedule Hook
