@@ -61,7 +61,7 @@ jobs:
   drive-to-render-to-drive:
     needs: plan-folders
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -228,10 +228,15 @@ jobs:
       - name: Pre-Flight Validation Gate (Fail-Fast in ~10s)
         if: ${{ github.event.inputs.skip_preflight != 'true' }}
         run: |
-          python3 tools/preflight_check.py \
-            --episode_dir "${LOCAL_EP_DIR}" \
-            --shared_core_dir "work/shared_core" \
-            --fix
+          EP_BASE="$(basename "${LOCAL_EP_DIR}")"
+          if [[ "$EP_BASE" == *Marathon* || "$EP_BASE" == *Complete_Movie* ]] && [ ! -f "${LOCAL_EP_DIR}/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/remaster_config.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/remaster_config.json" ]; then
+            echo "INFO: Detected Season Marathon stitcher (${EP_BASE}); skipping episode-only preflight_check.py."
+          else
+            python3 tools/preflight_check.py \
+              --episode_dir "${LOCAL_EP_DIR}" \
+              --shared_core_dir "work/shared_core" \
+              --fix
+          fi
 
       - name: Render Episode
         run: |
@@ -245,8 +250,9 @@ jobs:
       - name: Generate 30-Frame Visual QC Contact Sheet (20s Review Gate)
         run: |
           python3 - << 'EOF'
-          import os, subprocess
+          import os, subprocess, tempfile
           from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
 
           out_dir = Path(os.environ["LOCAL_EP_DIR"]) / "output"
           cands = sorted(out_dir.glob("*_Full_EN*.mp4"))
@@ -259,19 +265,49 @@ jobs:
                   text=True, encoding="utf-8", errors="replace",
               ).strip()
               dur = max(1.0, float(dur_str or "60.0"))
-              step = max(1.0, dur / 30.0)
               qc_jpg = out_dir / "QC_Contact_Sheet.jpg"
-              vf = (
-                  f"fps=1/{step:.4f},scale=480:270:force_original_aspect_ratio=decrease,"
-                  "pad=480:270:(ow-iw)/2:(oh-ih)/2:black,"
-                  "drawtext=text='%{pts\\:hms}':fontcolor=white:fontsize=18:box=1:boxcolor=black@0.75:x=10:y=10,"
-                  "tile=5x6:padding=4:margin=4:color=black"
-              )
-              subprocess.run(
-                  ["ffmpeg", "-y", "-i", str(vid), "-vf", vf, "-frames:v", "1", "-q:v", "3", str(qc_jpg)],
-                  check=True, encoding="utf-8", errors="replace",
-              )
-              print("QC Contact Sheet generated successfully.")
+              tw, th, cols, rows, pad = 480, 270, 5, 6, 4
+              sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (0, 0, 0))
+              font = None
+              for fp in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+                  if Path(fp).exists():
+                      font = ImageFont.truetype(fp, 18)
+                      break
+              if font is None:
+                  font = ImageFont.load_default()
+              with tempfile.TemporaryDirectory() as tmpdir:
+                  for idx in range(cols * rows):
+                      ts = min(max(0.0, dur - 0.5), (idx + 0.5) * dur / (cols * rows))
+                      tile_path = Path(tmpdir) / f"tile_{idx:02d}.jpg"
+                      subprocess.run(
+                          [
+                              "ffmpeg", "-y", "-v", "error", "-ss", f"{ts:.2f}", "-i", str(vid),
+                              "-frames:v", "1",
+                              "-vf", f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black",
+                              "-q:v", "3", str(tile_path),
+                          ],
+                          check=False, encoding="utf-8", errors="replace",
+                      )
+                      if tile_path.exists():
+                          with Image.open(tile_path) as im:
+                              tile = im.convert("RGB")
+                      else:
+                          tile = Image.new("RGB", (tw, th), (20, 20, 20))
+                      draw = ImageDraw.Draw(tile)
+                      total_s = int(round(ts))
+                      hh, rem = divmod(total_s, 3600)
+                      mm, ss = divmod(rem, 60)
+                      lbl = f"{hh:02d}:{mm:02d}:{ss:02d}"
+                      bbox = draw.textbbox((0, 0), lbl, font=font)
+                      bw, bh = bbox[2] - bbox[0] + 10, bbox[3] - bbox[1] + 8
+                      draw.rectangle([8, 8, 8 + bw, 8 + bh], fill=(0, 0, 0))
+                      draw.text((13, 11), lbl, fill=(255, 255, 255), font=font)
+                      r_idx, c_idx = divmod(idx, cols)
+                      x = pad + c_idx * (tw + pad)
+                      y = pad + r_idx * (th + pad)
+                      sheet.paste(tile, (x, y))
+              sheet.save(qc_jpg, quality=90)
+              print(f"QC Contact Sheet generated successfully ({dur/60:.1f} min video).")
           EOF
 
       - name: Push rendered output/ back to Google Drive (0 MB Artifact)
