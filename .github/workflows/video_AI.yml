@@ -1,4 +1,4 @@
-name: TLabtool Science Video Factory v9.0 (Fast Dual-Drive + Public-Safe)
+name: TLabtool Science Video Factory v9.1 (Unified Public Dual-Drive)
 
 permissions:
   contents: read
@@ -147,20 +147,18 @@ jobs:
 
           chosen = None
           if folder_id:
-              for flags in ([f"--drive-root-folder-id={folder_id}"], ["--drive-shared-with-me", f"--drive-root-folder-id={folder_id}"]):
-                  if probe("gdrive:", flags):
-                      chosen = ("gdrive:", flags)
-                      break
+              if probe("gdrive:", [f"--drive-root-folder-id={folder_id}"]):
+                  chosen = ("gdrive:", [f"--drive-root-folder-id={folder_id}"])
           else:
               candidates = [
-                  (f"gdrive:video_AI_trungyds16/{rel_path}", ["--drive-shared-with-me"]),
-                  (f"gdrive:video_AI_trungyds16/Season_III/{rel_path}", ["--drive-shared-with-me"]),
                   (f"gdrive:1. CÁ NHÂN/video AI/{rel_path}", []),
                   (f"gdrive:1. CÁ NHÂN/video AI/Season_III/{rel_path}", []),
+                  (f"gdrive:video AI/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video AI/Season_III/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video_AI_trungyds16/{rel_path}", ["--drive-shared-with-me"]),
+                  (f"gdrive:video_AI_trungyds16/Season_III/{rel_path}", ["--drive-shared-with-me"]),
                   (f"gdrive:video AI/{rel_path}", []),
                   (f"gdrive:{rel_path}", []),
-                  (f"gdrive:1. CÁ NHÂN/video AI/{rel_path}", ["--drive-shared-with-me"]),
-                  (f"gdrive:video AI/{rel_path}", ["--drive-shared-with-me"]),
                   (f"gdrive:Season_III/{rel_path}", ["--drive-shared-with-me"]),
                   (f"gdrive:{rel_path}", ["--drive-shared-with-me"]),
               ]
@@ -199,7 +197,7 @@ jobs:
               envf.write(f"EP_RCLONE_FLAGS={' '.join(shlex.quote(x) for x in extra_flags)}\n")
           EOF
 
-      - name: Ensure v9.0 Smart Factory helper scripts are available
+      - name: Ensure v9.1 Smart Factory helper scripts are available
         run: |
           mkdir -p tools
           if [ -f "preflight_check.py" ]; then cp preflight_check.py tools/; fi
@@ -208,11 +206,8 @@ jobs:
             rclone copy "gdrive:" tools/ \
               --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
               --include "preflight_check.py" \
-              --include "sync_share_core_selective.py" --stats=0 || \
-            rclone copy --drive-shared-with-me "gdrive:" tools/ \
-              --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
-              --include "preflight_check.py" \
-              --include "sync_share_core_selective.py" --stats=0
+              --include "sync_share_core_selective.py" \
+              --retries=5 --retries-sleep=5s --stats=0
           fi
 
       - name: Restore cached Share_Core assets
@@ -226,8 +221,7 @@ jobs:
       - name: Selective Share_Core Sync (Multi-Account + Outro + Shared Loops)
         run: |
           mkdir -p work/shared_core
-          rclone copy "gdrive:" work/shared_core/ --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" --include "BROLL_USAGE_LEDGER.json" --stats=0 || \
-          rclone copy --drive-shared-with-me "gdrive:" work/shared_core/ --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" --include "BROLL_USAGE_LEDGER.json" --stats=0 || true
+          rclone copy "gdrive:" work/shared_core/ --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" --include "BROLL_USAGE_LEDGER.json" --retries=5 --retries-sleep=5s --stats=0 || true
           python3 tools/sync_share_core_selective.py \
             --episode_dir "${LOCAL_EP_DIR}" \
             --dest_dir "${LOCAL_EP_DIR}/code/assets" \
