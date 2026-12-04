@@ -66,14 +66,6 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Cache Python packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-3.11-tlabtool-v1
-          restore-keys: |
-            ${{ runner.os }}-pip-3.11-
-
       - name: Install missing system & Python dependencies
         run: |
           PKGS=""
