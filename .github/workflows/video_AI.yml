@@ -1,4 +1,4 @@
-name: TLabtool Science Video Factory v10.0 (Cinema Prestige Flagship)
+name: TLabtool Science Video Factory v11.0 (Zero-Drift Cinema Prestige)
 
 permissions:
   contents: read
@@ -205,16 +205,17 @@ jobs:
               envf.write(f"EP_RCLONE_FLAGS={' '.join(shlex.quote(x) for x in extra_flags)}\n")
           EOF
 
-      - name: Ensure v10.0 Smart Factory helper scripts are available
+      - name: Ensure v11.0 Zero-Drift Factory helper scripts are available
         run: |
           mkdir -p tools
-          if [ -f "preflight_check.py" ]; then cp preflight_check.py tools/; fi
-          if [ -f "sync_share_core_selective.py" ]; then cp sync_share_core_selective.py tools/; fi
-          if [ -f "whisper_aligner.py" ]; then cp whisper_aligner.py tools/; fi
-          if [ ! -f "tools/preflight_check.py" ] || [ ! -f "tools/sync_share_core_selective.py" ] || [ ! -f "tools/whisper_aligner.py" ]; then
+          for f in preflight_check.py postrender_audit.py sync_share_core_selective.py whisper_aligner.py; do
+            if [ -f "$f" ]; then cp "$f" tools/; fi
+          done
+          if [ ! -f "tools/preflight_check.py" ] || [ ! -f "tools/postrender_audit.py" ] || [ ! -f "tools/sync_share_core_selective.py" ] || [ ! -f "tools/whisper_aligner.py" ]; then
             rclone copy "gdrive:" tools/ \
               --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
               --include "preflight_check.py" \
+              --include "postrender_audit.py" \
               --include "sync_share_core_selective.py" \
               --include "whisper_aligner.py" \
               --retries=5 --retries-sleep=5s --stats=0
@@ -259,7 +260,8 @@ jobs:
             python3 tools/preflight_check.py \
               --episode_dir "${LOCAL_EP_DIR}" \
               --shared_core_dir "work/shared_core" \
-              --fix
+              --fix \
+              --strict
           fi
 
       - name: Render Episode
@@ -337,6 +339,26 @@ jobs:
               print(f"QC Contact Sheet generated successfully ({dur/60:.1f} min video).")
           EOF
 
+      - name: Post-Render Automated Audit Gate (v11.0)
+        id: post_audit
+        env:
+          DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
+        run: |
+          set +e
+          EP_BASE="$(basename "${LOCAL_EP_DIR}")"
+          EXTRA=""
+          if [ "$DRAFT_MODE" = "true" ]; then EXTRA="$EXTRA --draft"; fi
+          if grep -q '"export_srt": true' "${LOCAL_EP_DIR}/manifest.json" 2>/dev/null || grep -q '"export_srt": true' "${LOCAL_EP_DIR}/code/manifest.json" 2>/dev/null; then
+            EXTRA="$EXTRA --expect_srt"
+          fi
+          python3 tools/postrender_audit.py \
+            --output_dir "${LOCAL_EP_DIR}/output" \
+            --episode_name "${EP_BASE}" \
+            $EXTRA
+          RC=$?
+          echo "audit_rc=${RC}" >> "${GITHUB_OUTPUT}"
+          exit 0
+
       - name: Push rendered output/ back to Google Drive (0 MB Artifact)
         run: |
           if [ "${EP_RCLONE_REMOTE}" = "gdrive:" ]; then
@@ -350,3 +372,9 @@ jobs:
             --retries=8 --low-level-retries=15 --retries-sleep=30s \
             --stats=60s --stats-one-line
           echo "Render & Drive sync completed!"
+
+      - name: Enforce Post-Render Audit Verdict
+        if: steps.post_audit.outputs.audit_rc != '0'
+        run: |
+          echo "ERROR: v11.0 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
+          exit 1
