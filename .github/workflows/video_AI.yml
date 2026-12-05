@@ -66,6 +66,16 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Cache Python & Whisper packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: ${{ runner.os }}-pip-3.11-tlabtool-v2
+          restore-keys: |
+            ${{ runner.os }}-pip-3.11-
+
       - name: Install missing system & Python dependencies
         run: |
           PKGS=""
@@ -76,7 +86,8 @@ jobs:
           if [ -n "$PKGS" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq $PKGS
           fi
-          pip install -q edge-tts gTTS opencv-python-headless pillow numpy
+          pip install -q edge-tts gTTS opencv-python-headless pillow numpy faster-whisper
+          python3 -c "import faster_whisper; print('faster-whisper OK:', faster_whisper.__version__)"
 
       - name: Configure rclone from GitHub Secret
         env:
@@ -199,17 +210,33 @@ jobs:
           mkdir -p tools
           if [ -f "preflight_check.py" ]; then cp preflight_check.py tools/; fi
           if [ -f "sync_share_core_selective.py" ]; then cp sync_share_core_selective.py tools/; fi
-          if [ ! -f "tools/preflight_check.py" ] || [ ! -f "tools/sync_share_core_selective.py" ]; then
+          if [ -f "whisper_aligner.py" ]; then cp whisper_aligner.py tools/; fi
+          if [ ! -f "tools/preflight_check.py" ] || [ ! -f "tools/sync_share_core_selective.py" ] || [ ! -f "tools/whisper_aligner.py" ]; then
             rclone copy "gdrive:" tools/ \
               --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
               --include "preflight_check.py" \
               --include "sync_share_core_selective.py" \
+              --include "whisper_aligner.py" \
               --retries=5 --retries-sleep=5s --stats=0
           fi
 
+      - name: Restore cached Share_Core assets
+        uses: actions/cache@v4
+        with:
+          path: work/shared_core
+          key: share-core-${{ env.SHARE_CORE_FOLDER_ID }}-${{ hashFiles('work/**/manifest.json', 'work/**/remaster_config.json') }}
+          restore-keys: |
+            share-core-${{ env.SHARE_CORE_FOLDER_ID }}-
+
       - name: Selective Share_Core Sync (Multi-Account + Outro + Shared Loops)
         run: |
-          mkdir -p work/shared_core
+          mkdir -p work/shared_core/00_TLabtool_Cinema_Factory_v7
+          rclone copy "gdrive:" work/shared_core/00_TLabtool_Cinema_Factory_v7/ \
+            --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
+            --include "render_episode_v7_template.py" \
+            --include "whisper_aligner.py" \
+            --include "tlabtool_warm_obsidian_35mm.cube" \
+            --retries=5 --retries-sleep=5s --stats=0
           rclone copy "gdrive:" work/shared_core/ --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" --include "BROLL_USAGE_LEDGER.json" --retries=5 --retries-sleep=5s --stats=0 || true
           python3 tools/sync_share_core_selective.py \
             --episode_dir "${LOCAL_EP_DIR}" \
@@ -239,6 +266,7 @@ jobs:
         env:
           DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
         run: |
+          export PYTHONPATH="${PWD}/tools:${PYTHONPATH:-}"
           FLAG=""
           if [ "$DRAFT_MODE" = "true" ]; then FLAG="--draft"; fi
           SCRIPT="${LOCAL_EP_DIR}/github_factory/render_episode.py"
