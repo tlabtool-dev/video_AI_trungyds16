@@ -1,4 +1,4 @@
-name: TLabtool Science Video Factory v9.1 (Unified Public Dual-Drive)
+name: TLabtool Science Video Factory v10.0 (Cinema Prestige Flagship)
 
 permissions:
   contents: read
@@ -205,7 +205,7 @@ jobs:
               envf.write(f"EP_RCLONE_FLAGS={' '.join(shlex.quote(x) for x in extra_flags)}\n")
           EOF
 
-      - name: Ensure v9.1 Smart Factory helper scripts are available
+      - name: Ensure v10.0 Smart Factory helper scripts are available
         run: |
           mkdir -p tools
           if [ -f "preflight_check.py" ]; then cp preflight_check.py tools/; fi
