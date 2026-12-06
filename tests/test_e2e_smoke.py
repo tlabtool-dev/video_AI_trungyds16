@@ -21,8 +21,9 @@ from pathlib import Path
 from conftest import make_test_audio, make_test_image, make_test_video
 from factory.auditor import probe_media_streams, run_audit
 from factory.constants import DEFAULT_LUT_FILE, DEFAULT_OUTRO_BGM, DEFAULT_OUTRO_VIDEO, FINAL_AV_DRIFT_MAX_S
+from factory.episode_adapter import detect_episode_layout
 from factory.packager import main as packager_main
-from factory.renderer import main as renderer_main
+from factory.renderer import main as renderer_main, make_video_clip_no_loop, resolve_file
 from factory.validator import run_validation
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -117,12 +118,14 @@ def test_e2e_v2_4part_pipeline_with_zero_drift_lock(tmp_path: Path, monkeypatch)
     assert full_vi.is_file() and full_vi.stat().st_size > 10_000
     assert (out / "Full_Audio_VI.mp3").is_file()
 
-    # Verify Zero-Drift auto-lock kept EN and VI tightly synchronized
+    # Verify Zero-Drift auto-lock kept EN and VI tightly synchronized natively (without silent freeze-pad re-encode)
     m_en = probe_media_streams(full_en)
     m_vi = probe_media_streams(full_vi)
     drift = abs(m_en["duration"] - m_vi["duration"])
     assert drift <= 0.5, f"Expected Zero-Drift lock <= 0.5s, got {drift:.2f}s (EN={m_en['duration']:.2f}s, VI={m_vi['duration']:.2f}s)"
     assert drift <= FINAL_AV_DRIFT_MAX_S
+    assert not (ep / "cache_clips" / "s01_full_en_locked.mp4").exists()
+    assert not (ep / "cache_clips" / "s01_full_vi_locked.mp4").exists()
 
     # Step 3: Multi-platform packager (verifies existing Full VI + Shorts cleanly)
     rc_pkg = packager_main(["--episode_dir", str(ep), "--mode", "full_en_vi_shorts", "--shorts_count", "1", "--draft"])
@@ -208,3 +211,21 @@ def test_e2e_legacy_layout_via_v7_shim(tmp_path: Path):
     assert res.returncode == 0, f"Legacy shim render failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert (ep / "output" / "Tap_21_Legacy_Smoke_Full_EN.mp4").is_file()
     assert (ep / "output" / "Tap_21_Legacy_Smoke_Full_VI.mp4").is_file()
+
+
+def test_renderer_credit_drawtext_and_subdir_asset_resolution(tmp_path: Path):
+    ep = tmp_path / "Tap_24_CreditSubdir"
+    (ep / "assets" / "maps").mkdir(parents=True)
+    clip = ep / "assets" / "maps" / "ep24_map_europe.mp4"
+    make_test_video(clip, duration_s=3.0, width=1280, height=720, with_audio=False)
+
+    layout = detect_episode_layout(ep)
+    found = resolve_file(list(layout.asset_dirs), "ep24_map_europe.mp4")
+    assert found == clip
+
+    out_clip = tmp_path / "out_with_credit.mp4"
+    make_video_clip_no_loop(clip, 2.5, out_clip, credit="Wikimedia Archive · 1915", draft=True, skip_lut=True)
+    assert out_clip.is_file() and out_clip.stat().st_size > 1_000
+    meta = probe_media_streams(out_clip)
+    assert meta["has_video"] and meta["width"] == 1280 and meta["height"] == 720
+

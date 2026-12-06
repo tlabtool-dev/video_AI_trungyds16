@@ -31,6 +31,7 @@ from factory.constants import (
     VOICE_LUFS,
 )
 from factory.episode_adapter import detect_episode_layout
+from factory.media_probe import probe_duration as _probe_duration_opt
 
 
 def _configure_stdio() -> None:
@@ -54,22 +55,8 @@ def run_cmd(cmd: list[str], timeout: int = 1800, check: bool = True) -> subproce
 
 
 def probe_duration(path: Path) -> float:
-    if shutil.which("ffprobe"):
-        res = run_cmd([
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            str(path),
-        ])
-        try:
-            return max(0.0, float((res.stdout or "0").strip()))
-        except ValueError:
-            return 0.0
-    res = run_cmd(["ffmpeg", "-i", str(path)], check=False)
-    m = re.search(r"Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)", res.stderr or "")
-    if m:
-        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-    return 0.0
+    dur = _probe_duration_opt(path)
+    return max(0.0, float(dur)) if dur is not None else 0.0
 
 
 def find_font(bold: bool = False) -> str:

@@ -30,9 +30,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from factory.constants import OUTRO_DEFAULT_DUR_S, TRUNGYDS_VIDEO_AI_FOLDER_ID
+from factory.media_probe import probe_duration as _probe_duration_opt
+
 OUTRO_FILE_ID = "11m2z4joPM7eCM97dyR6KQjx2juAj4UT3"
-OUTRO_DURATION_S = 24.0
-DEFAULT_DEST_FOLDER_ID = "1QPUtHIHpRZk0S3UTJ0frepyD3WkPDjvw"  # trungyds16 video AI root
+OUTRO_DURATION_S = OUTRO_DEFAULT_DUR_S
+DEFAULT_DEST_FOLDER_ID = TRUNGYDS_VIDEO_AI_FOLDER_ID  # trungyds16 video AI root
 
 # Verified NEWEST Drive File IDs (Cross-checked across tlabtool@gmail.com & trungyds16@gmail.com on 2026-12-04)
 SEASON_CATALOG: Dict[str, Dict[str, Any]] = {
@@ -216,20 +219,8 @@ def run_cmd(cmd: List[str], check: bool = True, capture: bool = False) -> subpro
 
 
 def probe_duration(path: Path) -> float:
-    res = run_cmd(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(path),
-        ],
-        capture=True,
-    )
-    return float((res.stdout or "0").strip() or "0")
+    dur = _probe_duration_opt(path)
+    return float(dur) if dur is not None else 0.0
 
 
 def download_by_file_id(file_id: str, dest_path: Path, remote: str = "gdrive:") -> Path:

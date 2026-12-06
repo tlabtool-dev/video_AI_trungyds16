@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -119,7 +123,71 @@ def test_workflows_are_git_first_and_valid():
     assert "python3 -m factory.packager" in wf_text
     assert '"factory.auditor"' in wf_text or "python3 -m factory.auditor" in wf_text
     assert "FACTORY_V7_FOLDER_ID" not in wf_text
-    assert "rclone copy \"gdrive:\" tools/" not in wf_text
+    assert 'rclone copy "gdrive:" tools/' not in wf_text
+    assert "rm -rf work/shared_core/00_TLabtool_Cinema_Factory_v7" in wf_text
+    assert "enable_whisper_align" in wf_text
+    assert "eval rclone" not in wf_text
 
     ci_text = CI_TEST_PATH.read_text(encoding="utf-8")
     assert "pytest" in ci_text
+
+
+def test_all_staged_shims_resolve_factory_via_repo_root(tmp_path: Path):
+    staged = tmp_path / "shared_core" / "00_TLabtool_Cinema_Factory_v7"
+    staged.mkdir(parents=True)
+    cli_shims = (
+        "preflight_check.py",
+        "postrender_audit.py",
+        "multiplatform_packager.py",
+        "sync_share_core_selective.py",
+        "render_episode_v7_template.py",
+        "remaster_s1_universal_v7.py",
+        "stitch_season_marathon.py",
+    )
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["TLABTOOL_REPO_ROOT"] = str(REPO_ROOT)
+
+    for name in cli_shims:
+        dst = staged / name
+        shutil.copy2(REPO_ROOT / "scripts" / name, dst)
+        res = subprocess.run(
+            [sys.executable, str(dst), "--help"],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert res.returncode == 0, f"Staged shim {name} failed: {res.stderr}"
+
+    # Module shim whisper_aligner.py must also import cleanly from staged dir
+    wa_dst = staged / "whisper_aligner.py"
+    shutil.copy2(REPO_ROOT / "scripts" / "whisper_aligner.py", wa_dst)
+    res_wa = subprocess.run(
+        [sys.executable, "-c", f"import sys; sys.path.insert(0, r'{staged}'); import whisper_aligner; assert callable(whisper_aligner.write_srt)"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res_wa.returncode == 0, f"Staged whisper_aligner.py failed: {res_wa.stderr}"
+
+
+def test_remaster_and_marathon_use_shared_constants_and_no_popen_deadlock():
+    from factory import marathon, remaster_s1
+
+    assert remaster_s1.BLACKLIST == set(C.BLACKLIST_ASSETS)
+    assert remaster_s1.MIN_TRIM_RULES == dict(C.MIN_TRIM_RULES)
+    assert marathon.OUTRO_DURATION_S == C.OUTRO_DEFAULT_DUR_S
+    for mod_name in ("renderer.py", "remaster_s1.py"):
+        src = (REPO_ROOT / "factory" / mod_name).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "Popen":
+                for kw in node.keywords:
+                    if kw.arg == "stderr":
+                        assert "PIPE" not in ast.unparse(kw.value), f"Deadlock risk: Popen(stderr=PIPE) in {mod_name}"

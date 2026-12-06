@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,11 @@ except ImportError:
     Draft202012Validator = None  # type: ignore[assignment]
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "episode.schema.json"
+_MAP_TOKEN_RE = re.compile(r"(?:^|[_\-\s.])maps?(?:[_\-\s.]|$)", re.IGNORECASE)
+
+
+def _is_map_filename(filename: str) -> bool:
+    return bool(_MAP_TOKEN_RE.search(Path(filename).stem))
 
 
 def _configure_stdio() -> None:
@@ -264,7 +270,14 @@ def check_structure_and_stale(ep_dir: Path, layout: EpisodeLayout, fix: bool, re
 
     stale_hits: list[str] = []
     render_factory_variants: list[str] = []
-    for scan_dir in (ep_dir, ep_dir / "code", ep_dir / "github_factory", ep_dir / "assets"):
+    for scan_dir in (
+        ep_dir,
+        ep_dir / "code",
+        ep_dir / "code" / "assets",
+        ep_dir / "images",
+        ep_dir / "github_factory",
+        ep_dir / "assets",
+    ):
         if not scan_dir.is_dir():
             continue
         for item in scan_dir.iterdir():
@@ -591,7 +604,7 @@ def validate_manifest(
                 blow = bname.lower()
                 check_blacklist_and_trim(bf, trim_s, bctx, report)
 
-                is_map = "map" in blow
+                is_map = _is_map_filename(bname)
                 is_doc_macro = bool(beat.get("doc_macro", False)) or ("_doc_" in blow and "highlight" in blow)
                 if (is_map or is_doc_macro) and not bool(beat.get("skip_lut", False)):
                     kind_lbl = "Antique map" if is_map else "Primary scan (doc_macro)"
@@ -644,55 +657,59 @@ def validate_manifest(
             is_video_beat = (not is_elastic_type) and (
                 btype == "video" or (not btype and primary_file and Path(primary_file).suffix.lower() in VIDEO_EXTS)
             )
-            if is_video_beat and primary_file:
-                p_name = Path(primary_file).name
-                cur_scene_brolls.add(p_name)
-                resolved_vid = resolve_asset_indexed(primary_file, ep_dir, ep_index, shared_index, ("assets", "code/assets"))
-                if resolved_vid and ffprobe_available:
-                    meta = probe_media_meta(resolved_vid)
-                    if meta and meta["duration"] is not None:
-                        dur = meta["duration"]
-                        w_px, h_px = meta["width"], meta["height"]
-                        if dur < VIDEO_BEAT_MIN_DUR_S:
-                            report.err(f"Video beat '{p_name}' in {bctx} is too short ({dur:.2f}s < {VIDEO_BEAT_MIN_DUR_S:.1f}s).")
-                        if not is_short and w_px is not None and h_px is not None:
-                            if w_px < h_px or w_px < MIN_VIDEO_HARD_W or h_px < MIN_VIDEO_HARD_H:
-                                report.err(
-                                    f"Video beat '{p_name}' in {bctx} has invalid 16:9 dimensions "
-                                    f"({w_px}x{h_px}; require landscape >= {MIN_VIDEO_HARD_W}x{MIN_VIDEO_HARD_H})."
-                                )
-                            elif w_px < MIN_VIDEO_HD_W or h_px < MIN_VIDEO_HD_H:
-                                report.warn(
-                                    f"Video beat '{p_name}' in {bctx} is below 720p HD ({w_px}x{h_px}; "
-                                    f"recommended >= {MIN_VIDEO_HD_W}x{MIN_VIDEO_HD_H})."
-                                )
-                        video_dur_sum += max(0.0, dur - trim_s)
-                        video_beats_checked += 1
-                    else:
+            if is_video_beat and beat_files:
+                for bf in beat_files:
+                    p_name = Path(bf).name
+                    if bf == primary_file:
+                        cur_scene_brolls.add(p_name)
+                    resolved_vid = resolve_asset_indexed(bf, ep_dir, ep_index, shared_index, ("assets", "code/assets"))
+                    if resolved_vid and ffprobe_available:
+                        meta = probe_media_meta(resolved_vid)
+                        if meta and meta["duration"] is not None:
+                            dur = meta["duration"]
+                            w_px, h_px = meta["width"], meta["height"]
+                            if dur < VIDEO_BEAT_MIN_DUR_S:
+                                report.err(f"Video beat '{p_name}' in {bctx} is too short ({dur:.2f}s < {VIDEO_BEAT_MIN_DUR_S:.1f}s).")
+                            if not is_short and w_px is not None and h_px is not None:
+                                if w_px < h_px or w_px < MIN_VIDEO_HARD_W or h_px < MIN_VIDEO_HARD_H:
+                                    report.err(
+                                        f"Video beat '{p_name}' in {bctx} has invalid 16:9 dimensions "
+                                        f"({w_px}x{h_px}; require landscape >= {MIN_VIDEO_HARD_W}x{MIN_VIDEO_HARD_H})."
+                                    )
+                                elif w_px < MIN_VIDEO_HD_W or h_px < MIN_VIDEO_HD_H:
+                                    report.warn(
+                                        f"Video beat '{p_name}' in {bctx} is below 720p HD ({w_px}x{h_px}; "
+                                        f"recommended >= {MIN_VIDEO_HD_W}x{MIN_VIDEO_HD_H})."
+                                    )
+                            if bf == primary_file:
+                                video_dur_sum += max(0.0, dur - trim_s)
+                                video_beats_checked += 1
+                        elif bf == primary_file:
+                            all_video_beats_resolved = False
+                    elif bf == primary_file:
                         all_video_beats_resolved = False
-                else:
-                    all_video_beats_resolved = False
-            elif is_elastic_type or primary_file:
+            elif is_elastic_type or beat_files:
                 has_elastic_beat = True
-                if primary_file and Path(primary_file).suffix.lower() in IMAGE_EXTS:
-                    resolved_img = resolve_asset_indexed(
-                        primary_file, ep_dir, ep_index, shared_index, ("assets", "images", "code/assets")
-                    )
-                    if resolved_img and resolved_img.stat().st_size > 0:
-                        try:
-                            dims = probe_image_size(resolved_img)
-                            if dims and max(dims) < MIN_IMAGE_MAX_SIDE_PX:
-                                report.err(
-                                    f"Image '{Path(primary_file).name}' in {bctx} is too tiny/broken "
-                                    f"({dims[0]}x{dims[1]}; max side < {MIN_IMAGE_MAX_SIDE_PX}px)."
-                                )
-                            elif dims and min(dims) < MIN_IMAGE_NARROW_SIDE_PX:
-                                report.warn(
-                                    f"Archival image '{Path(primary_file).name}' in {bctx} has a narrow side "
-                                    f"({dims[0]}x{dims[1]} < {MIN_IMAGE_NARROW_SIDE_PX}px; acceptable for rare scans/maps)."
-                                )
-                        except Exception as exc:
-                            report.err(f"Corrupted image '{Path(primary_file).name}' in {bctx}: {exc}")
+                for bf in beat_files:
+                    if Path(bf).suffix.lower() in IMAGE_EXTS:
+                        resolved_img = resolve_asset_indexed(
+                            bf, ep_dir, ep_index, shared_index, ("assets", "images", "code/assets")
+                        )
+                        if resolved_img and resolved_img.stat().st_size > 0:
+                            try:
+                                dims = probe_image_size(resolved_img)
+                                if dims and max(dims) < MIN_IMAGE_MAX_SIDE_PX:
+                                    report.err(
+                                        f"Image '{Path(bf).name}' in {bctx} is too tiny/broken "
+                                        f"({dims[0]}x{dims[1]}; max side < {MIN_IMAGE_MAX_SIDE_PX}px)."
+                                    )
+                                elif dims and min(dims) < MIN_IMAGE_NARROW_SIDE_PX:
+                                    report.warn(
+                                        f"Archival image '{Path(bf).name}' in {bctx} has a narrow side "
+                                        f"({dims[0]}x{dims[1]} < {MIN_IMAGE_NARROW_SIDE_PX}px; acceptable for rare scans/maps)."
+                                    )
+                            except Exception as exc:
+                                report.err(f"Corrupted image '{Path(bf).name}' in {bctx}: {exc}")
 
         if prev_scene_brolls and cur_scene_brolls:
             adj_dups = sorted(prev_scene_brolls & cur_scene_brolls)
@@ -780,14 +797,16 @@ def validate_manifest(
                         )
                     starts.append(fval)
 
-        if ffprobe_available and voice_dur_en is not None and beats:
+        voice_durs_avail = [d for d in (voice_dur_en, voice_dur_vi) if d is not None]
+        if ffprobe_available and voice_durs_avail and beats:
+            max_voice_dur = max(voice_durs_avail)
             trans_pad = sum(
                 TRANS_INK_BLOOM_S
                 if (beats[i].get("transition") == "ink_bloom" or beats[i + 1].get("transition") == "ink_bloom")
                 else TRANS_DISSOLVE_S
                 for i in range(max(0, len(beats) - 1))
             )
-            required = voice_dur_en + lead_in + breathe + trans_pad + PURE_VIDEO_BUFFER_S
+            required = max_voice_dur + lead_in + breathe + trans_pad + PURE_VIDEO_BUFFER_S
             if has_elastic_beat:
                 report.ok(
                     f"Scene '{sid}': elastic 2.5D/image beat(s) cover scene duration "
@@ -797,7 +816,7 @@ def validate_manifest(
                 if video_dur_sum < required:
                     report.err(
                         f"Scene '{sid}': available video beat duration ({video_dur_sum:.2f}s) < "
-                        f"required ({required:.2f}s = voice {voice_dur_en:.2f}s + lead {lead_in:.2f}s "
+                        f"required ({required:.2f}s = max_voice {max_voice_dur:.2f}s + lead {lead_in:.2f}s "
                         f"+ breathe {breathe:.2f}s + trans_pad {trans_pad:.2f}s + {PURE_VIDEO_BUFFER_S:.1f}s buffer). "
                         "Risk of -shortest voice truncation."
                     )
@@ -835,7 +854,7 @@ def validate_manifest(
             btype = beat.get("type", "")
             bf = beat.get("file") or beat.get("file_en") or ""
             is_doc_macro = bool(beat.get("doc_macro", False)) or (
-                bf and "_doc_" in Path(bf).name and "highlight" in Path(bf).name
+                bool(bf) and "_doc_" in Path(bf).name.lower() and "highlight" in Path(bf).name.lower()
             )
             if btype in ("kinetic_quote", "archival_callout", "split_timeline", "portrait_25d", "manuscript_25d") or is_doc_macro:
                 craft_entries.append((f"__signature_{btype or 'doc_macro'}__", "signature_v10", float(beat.get("dur_s", 6.0) or 6.0)))
@@ -954,7 +973,7 @@ def validate_remaster(
         dur_s = float(ins.get("dur_s", 9.0) or 9.0)
         if bfile:
             check_blacklist_and_trim(bfile, trim_s, f"broll_inserts[{idx}]", report)
-            if "map" in Path(bfile).name.lower() and not bool(ins.get("skip_lut", False)):
+            if _is_map_filename(bfile) and not bool(ins.get("skip_lut", False)):
                 report.err(f"Antique map '{bfile}' in broll_inserts[{idx}] MUST set skip_lut: true.")
             sub = ins.get("subfolder", "")
             prefs = (sub, "images", "code/images", "code/assets") if sub else ("images", "code/images", "code/assets")

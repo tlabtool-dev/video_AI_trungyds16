@@ -14,47 +14,64 @@ Upgrades Season 1 episodes (Ep 03, 04, 06, 07, ...) to Season 2 & 3 BBC/History 
 """
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-W, H, FPS = 1920, 1080, 24
-BAR = 54
-OUTRO_FOLDER_ID = "1ChzRf3cmZ7Nm7wRhH9M6eEtk9Zd7CeSs"
+from factory.constants import (
+    BLACKLIST_ASSETS,
+    FACTORY_V7_FOLDER_ID,
+    FULL_HEIGHT,
+    FULL_WIDTH,
+    LETTERBOX_BAR_PX,
+    MIN_TRIM_RULES as _MIN_TRIM_RULES,
+    OUTRO_FOLDER_ID,
+    SHARED_LOOPS_FOLDER_ID,
+    TARGET_FPS,
+)
+from factory.media_probe import probe_duration as _probe_duration_opt
+
+W, H, FPS = FULL_WIDTH, FULL_HEIGHT, TARGET_FPS
+BAR = LETTERBOX_BAR_PX
 OUTRO_FILE_ID = "11m2z4joPM7eCM97dyR6KQjx2juAj4UT3"
 
 SHARE_CORE_FOLDER_IDS = {
-    "00_TLabtool_Cinema_Factory_v7": "1kB7mKG6025KeBpi4v8LxmPyekbwb10sw",
+    "00_TLabtool_Cinema_Factory_v7": FACTORY_V7_FOLDER_ID,
     "01_Loops_3D_24fps":             "1z1Jx7ysda8Rg9qY8ufAzkQStGqKagdom",
     "02_Nhac_Nen_BGM":               "1dFKy32EURgGjAtZyoG__qwGk01efK4Cp",
     "03_Hieu_Ung_Am_Thanh_SFX":      "1nC4aWvH8ncqJU2BQRKDCv3_9wpIaOn81",
     "04_Ambient_Foley_Library":      "1dpPi8S4ncvBCQwguKQdkKelNN2HS4L2X",
     "05_Shared_Broll_24fps":         "1gc_N-gL2amxutSlm9QZzXin5wXxp18nE",
-    "Shared_Cinema_Loops":           "1Cz8COjcfY6DjQoF604okVhVoqQy2bJlp",
+    "Shared_Cinema_Loops":           SHARED_LOOPS_FOLDER_ID,
 }
 
-BLACKLIST = {
-    "broll_forge_fire.mp4",
-    "broll_leaf_droplets_macro.mp4",
-    "broll_finch_bird_slowmo.mp4",
-    "broll_forest_stream_rocks_4k_dup.mp4",
-    "broll_rain_city_street.mp4",
-    "03_spacetime_mesh_3d.mp4",
-    "04_prime_constellation_3d.mp4",
-    "05_platonic_symmetry_3d.mp4",
-    "sim_s3_02_dna_photo51_xray_matchcut.mp4",
-    "16_dna_double_helix_3d.mp4",
-    "18_tree_of_life_evolution_3d.mp4",
-    "foley_space_bigbang_drone.mp3",
-    "foley_electric_hum.mp3",
-}
+BLACKLIST = set(BLACKLIST_ASSETS)
+MIN_TRIM_RULES = dict(_MIN_TRIM_RULES)
 
-MIN_TRIM_RULES = {
-    "broll_earth_night_iss.mp4": 7.0,
-}
+
+@contextmanager
+def _rawvideo_ffmpeg_writer(cmd: list, err_label: str, timeout: int = 360):
+    """Stream rawvideo frames into ffmpeg without stderr pipe buffer deadlock (Windows & Linux safe)."""
+    safe_cmd = list(cmd)
+    if "-v" not in safe_cmd and "-loglevel" not in safe_cmd:
+        safe_cmd = [safe_cmd[0], "-v", "error", *safe_cmd[1:]]
+    with tempfile.TemporaryFile() as err_f:
+        proc = subprocess.Popen(safe_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err_f)
+        try:
+            yield proc.stdin
+        finally:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+        rc = proc.wait(timeout=timeout)
+        if rc != 0:
+            err_f.seek(0)
+            err_txt = err_f.read().decode("utf-8", errors="replace")[-1500:]
+            raise RuntimeError(f"{err_label} (exit {rc}):\n{err_txt}")
 
 
 def run_cmd(cmd: list, timeout: Optional[int] = 3600) -> subprocess.CompletedProcess:
@@ -76,11 +93,10 @@ def run_cmd(cmd: list, timeout: Optional[int] = 3600) -> subprocess.CompletedPro
 
 
 def probe_duration(path: Path) -> float:
-    res = run_cmd([
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", str(path),
-    ], timeout=60)
-    return max(0.5, float(res.stdout.strip()))
+    dur = _probe_duration_opt(path)
+    if dur is None:
+        raise RuntimeError(f"Could not probe duration for {path}")
+    return max(0.5, float(dur))
 
 
 def resolve_config_and_root(cli_episode_dir: str) -> Tuple[Path, Path]:
@@ -366,16 +382,13 @@ def render_portrait_25d_clip(
     bg_dir = 1.0 if camera_style == "drift_right" else -1.0
     fg_dir = -bg_dir  # opposite foreground drift creates genuine 2.5D parallax
 
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{w}x{h}", "-r", str(FPS), "-i", "pipe:0",
-            "-an", "-c:v", "libx264", "-preset", preset, "-crf", "17",
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "12288", str(out_mp4),
-        ],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-    )
-    try:
+    cmd = [
+        "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+        "-s", f"{w}x{h}", "-r", str(FPS), "-i", "pipe:0",
+        "-an", "-c:v", "libx264", "-preset", preset, "-crf", "17",
+        "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "12288", str(out_mp4),
+    ]
+    with _rawvideo_ffmpeg_writer(cmd, "render_portrait_25d_clip ffmpeg failed") as stdin_pipe:
         for f in range(n_frames):
             prog = f / max(1, n_frames - 1)
             ease = prog * prog * (3.0 - 2.0 * prog)
@@ -421,14 +434,7 @@ def render_portrait_25d_clip(
             frame = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
             frame[:bar, :] = 0
             frame[h - bar:, :] = 0
-            proc.stdin.write(frame.tobytes())
-    finally:
-        if proc.stdin:
-            proc.stdin.close()
-        stderr_data = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        rc = proc.wait()
-        if rc != 0:
-            raise RuntimeError(f"render_portrait_25d_clip ffmpeg failed (exit {rc}):\n{stderr_data[-1500:]}")
+            stdin_pipe.write(frame.tobytes())
     return probe_duration(out_mp4)
 
 
@@ -467,16 +473,13 @@ def render_manuscript_25d_clip(
     font_s = _pick_serif_font(max(16, int(h * 0.020)), italic=True)
     n_frames = max(24, int(round(dur * FPS)))
 
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{w}x{h}", "-r", str(FPS), "-i", "pipe:0",
-            "-an", "-c:v", "libx264", "-preset", preset, "-crf", "17",
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "12288", str(out_mp4),
-        ],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-    )
-    try:
+    cmd = [
+        "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+        "-s", f"{w}x{h}", "-r", str(FPS), "-i", "pipe:0",
+        "-an", "-c:v", "libx264", "-preset", preset, "-crf", "17",
+        "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "12288", str(out_mp4),
+    ]
+    with _rawvideo_ffmpeg_writer(cmd, "render_manuscript_25d_clip ffmpeg failed") as stdin_pipe:
         for f in range(n_frames):
             prog = f / max(1, n_frames - 1)
             ease = prog * prog * (3.0 - 2.0 * prog)
@@ -503,14 +506,7 @@ def render_manuscript_25d_clip(
 
             frame[:bar, :] = 0
             frame[h - bar:, :] = 0
-            proc.stdin.write(frame.tobytes())
-    finally:
-        if proc.stdin:
-            proc.stdin.close()
-        stderr_data = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        rc = proc.wait()
-        if rc != 0:
-            raise RuntimeError(f"render_manuscript_25d_clip ffmpeg failed (exit {rc}):\n{stderr_data[-1500:]}")
+            stdin_pipe.write(frame.tobytes())
     return probe_duration(out_mp4)
 
 
@@ -747,16 +743,13 @@ def _merge_ink_bloom_pair(
     n_tr = min(len(fa), len(fb))
     if n_tr >= 2:
         br_p = work_dir / f"{stem}_br.mp4"
-        proc = subprocess.Popen(
-            [
-                "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
-                "-s", f"{w}x{h}", "-r", str(FPS), "-i", "pipe:0",
-                "-an", "-c:v", "libx264", "-preset", preset, "-crf", "17",
-                "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "12288", str(br_p),
-            ],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
-        try:
+        br_cmd = [
+            "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+            "-s", f"{w}x{h}", "-r", str(FPS), "-i", "pipe:0",
+            "-an", "-c:v", "libx264", "-preset", preset, "-crf", "17",
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "12288", str(br_p),
+        ]
+        with _rawvideo_ffmpeg_writer(br_cmd, "ink_bloom bridge failed", timeout=180) as stdin_pipe:
             for k in range(n_tr):
                 t_p = (k + 1) / float(n_tr + 1)
                 soft = 0.22
@@ -765,13 +758,7 @@ def _merge_ink_bloom_pair(
                 fa_f = cv2.resize(fa[k], (w, h)).astype(np.float32) if fa[k].shape[:2] != (h, w) else fa[k].astype(np.float32)
                 fb_f = cv2.resize(fb[k], (w, h)).astype(np.float32) if fb[k].shape[:2] != (h, w) else fb[k].astype(np.float32)
                 blended = fa_f * (1.0 - alpha) + fb_f * alpha
-                proc.stdin.write(np.clip(blended, 0, 255).astype(np.uint8).tobytes())
-        finally:
-            if proc.stdin:
-                proc.stdin.close()
-            err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-            if proc.wait() != 0:
-                raise RuntimeError(f"ink_bloom bridge failed:\n{err[-1500:]}")
+                stdin_pipe.write(np.clip(blended, 0, 255).astype(np.uint8).tobytes())
         parts.append(br_p)
 
     if dur_b - td > 0.25:

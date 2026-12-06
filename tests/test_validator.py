@@ -190,3 +190,51 @@ def test_legacy_dual_manifest_sync_fix(tmp_path: Path):
     rc_ok, rep_ok = run_validation(ep, fix=True, strict=True)
     assert rc_ok == 0, f"errors={rep_ok.errors} warnings={rep_ok.warnings}"
     assert json.loads(root_m.read_text(encoding="utf-8"))["title_en"] == "New"
+
+
+def test_validator_no_false_positive_map_on_maple_filename(tmp_path: Path):
+    ep = _build_valid_v2_episode(tmp_path)
+    (ep / "assets" / "ai_ep23_lab_nologo.mp4").unlink()
+    make_test_video(ep / "assets" / "broll_maple_leaf.mp4", duration_s=10.0, with_audio=False)
+    cfg = json.loads((ep / "episode.json").read_text(encoding="utf-8"))
+    cfg["scenes"][1]["visual_beats"] = [
+        {"type": "video", "file": "broll_maple_leaf.mp4", "transition": "dissolve"},
+    ]
+    (ep / "episode.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    rc, rep = run_validation(ep, fix=False, strict=True)
+    assert rc == 0, f"errors={rep.errors} warnings={rep.warnings}"
+
+
+def test_validator_checks_vi_voice_overflow_on_pure_video_scene(tmp_path: Path):
+    ep = _build_valid_v2_episode(tmp_path, voice_en_dur=4.5, voice_vi_dur=8.5)
+    make_test_video(ep / "assets" / "broll_lab.mp4", duration_s=8.0, with_audio=False)
+    cfg = json.loads((ep / "episode.json").read_text(encoding="utf-8"))
+    cfg["scenes"][1]["visual_beats"] = [
+        {"type": "video", "file": "broll_lab.mp4", "transition": "dissolve"},
+    ]
+    (ep / "episode.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    rc, rep = run_validation(ep, fix=False, strict=False)
+    assert rc == 1
+    assert any("available video beat duration" in e and "max_voice" in e for e in rep.errors)
+
+
+def test_validator_catches_stale_files_in_code_assets_and_file_vi_quality(tmp_path: Path):
+    ep = _build_valid_v2_episode(tmp_path)
+    # Put stale file in legacy code/assets/ and tiny broken image in file_vi
+    (ep / "code" / "assets").mkdir(parents=True)
+    (ep / "code" / "assets" / "_old_broken_map.mp4").write_bytes(b"junk")
+    make_test_image(ep / "assets" / "tiny_vi.jpg", size=(100, 100))
+
+    cfg = json.loads((ep / "episode.json").read_text(encoding="utf-8"))
+    cfg["scenes"][1]["visual_beats"][0]["file_en"] = "ep23_portrait.jpg"
+    cfg["scenes"][1]["visual_beats"][0]["file_vi"] = "tiny_vi.jpg"
+    cfg["scenes"][1]["visual_beats"][0].pop("file", None)
+    (ep / "episode.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    rc, rep = run_validation(ep, fix=False, strict=True)
+    assert rc == 1
+    assert any("_old_broken_map.mp4" in w for w in rep.warnings)
+    assert any("tiny_vi.jpg" in e and "too tiny/broken" in e for e in rep.errors)
+

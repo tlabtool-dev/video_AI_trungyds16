@@ -46,6 +46,8 @@ from factory.constants import (
     BLACKLIST_ASSETS,
     DEFAULT_ACT_XFADE_S,
     DEFAULT_LUT_FILE,
+    DRAFT_SHORT_HEIGHT,
+    DRAFT_SHORT_WIDTH,
     ELASTIC_TYPES as _ELASTIC_TYPES,
     FACTORY_VERSION,
     FOLEY_DEFAULT_LUFS,
@@ -58,9 +60,13 @@ from factory.constants import (
     SCENE_SYNC_TOLERANCE_S,
     SHARED_VISUAL_DRIFT_MAX_S,
     SHORT_DEFAULT_MAX_DUR_S,
+    SHORT_HEIGHT,
+    SHORT_MIN_DUR_S,
+    SHORT_WIDTH,
     TARGET_FPS,
+    VOICE_LUFS,
 )
-from factory.episode_adapter import detect_episode_layout
+from factory.episode_adapter import detect_episode_layout, resolve_file_in_dirs
 from factory.media_probe import probe_duration as _probe_duration_meta, probe_has_audio as _probe_has_audio_meta
 
 try:
@@ -147,18 +153,18 @@ def find_font(bold: bool = False) -> str:
     return ""
 
 
+def _escape_ffmpeg_filter_path(path: Path | str) -> str:
+    """Escape a filesystem path for ffmpeg filter options (drawtext/lut3d) on Windows & Linux."""
+    norm = str(Path(path).resolve()).replace("\\", "/")
+    return norm.replace(":", "\\:").replace("'", "\\'")
+
+
 def resolve_file(search_dirs: List[Path], filename: str) -> Optional[Path]:
     if not filename:
         return None
     if Path(filename).name in BLACKLIST:
         raise ValueError(f"BLACKLISTED ASSET BLOCKED: {filename}")
-    for d in search_dirs:
-        if not d or not d.exists():
-            continue
-        p = d / filename
-        if p.exists():
-            return p
-    return None
+    return resolve_file_in_dirs(search_dirs, filename)
 
 
 def apply_bw_silver_gelatin(img_bgr: np.ndarray) -> np.ndarray:
@@ -1004,8 +1010,10 @@ def make_video_clip_no_loop(
         tf_c.write_text(credit, encoding="utf-8")
         fr = find_font(bold=False)
         fs = 14 if draft else 19
+        tf_esc = _escape_ffmpeg_filter_path(tf_c)
+        font_opt = f"fontfile='{_escape_ffmpeg_filter_path(fr)}':" if fr else ""
         vf_parts.append(
-            f"drawtext=fontfile={fr}:textfile={tf_c}:fontcolor=0xE5B94C@0.92:fontsize={fs}:"
+            f"drawtext={font_opt}textfile='{tf_esc}':fontcolor=0xE5B94C@0.92:fontsize={fs}:"
             f"shadowcolor=0x000000@0.75:shadowx=2:shadowy=2:x={int(w * 0.035)}:y={h - bar - 34}"
         )
     vf_parts.append("format=yuv420p")
@@ -1187,7 +1195,8 @@ def apply_chapter_title_overlay(v_scene: Path, chapter_text: str, out_mp4: Path,
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     fs = 26 if draft else 38
-    font = ImageFont.truetype(find_font(bold=False), fs)
+    fp_ch = find_font(bold=False)
+    font = ImageFont.truetype(fp_ch, fs) if fp_ch else ImageFont.load_default()
     x0 = 56 if draft else 84
     y_text = h - bar - (74 if draft else 108)
     y_rule = y_text - (12 if draft else 16)
@@ -1502,9 +1511,9 @@ def render_vertical_short(
     draft: bool = False,
     lang: str = "EN",
 ):
-    sw, sh = (720, 1280) if draft else (1080, 1920)
-    max_dur = float(os.environ.get("TLABTOOL_SHORT_MAX_DUR_S", "58.0"))
-    dur_s = max(12.0, min(float(dur_s), max_dur))
+    sw, sh = (DRAFT_SHORT_WIDTH, DRAFT_SHORT_HEIGHT) if draft else (SHORT_WIDTH, SHORT_HEIGHT)
+    max_dur = float(os.environ.get("TLABTOOL_SHORT_MAX_DUR_S", str(SHORT_DEFAULT_MAX_DUR_S)))
+    dur_s = max(SHORT_MIN_DUR_S, min(float(dur_s), max_dur))
     tf_h = out_mp4.with_suffix(".hook.txt")
     tf_h.write_text(hook_text, encoding="utf-8")
     overlay_png = out_mp4.with_suffix(".overlay.png")
@@ -1524,7 +1533,7 @@ def render_vertical_short(
             "-loop", "1", "-t", f"{dur_s:.2f}", "-i", str(overlay_png),
             "-filter_complex", fc,
             "-map", "[vout]", "-map", "0:a:0",
-            "-af", f"loudnorm=I=-16.0:TP=-1.5:LRA=7,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_st:.2f}:d=0.65",
+            "-af", f"loudnorm=I={VOICE_LUFS:.1f}:TP=-1.5:LRA=7,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_st:.2f}:d=0.65",
             "-c:v", "libx264", "-preset", "veryfast" if draft else "medium", "-crf", "18" if not draft else "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2", "-shortest", "-movflags", "+faststart", str(out_mp4),
         ])
@@ -1597,6 +1606,7 @@ def render_language_scene(
     cache_dir: Path, enable_whisper: bool, draft: bool,
     reuse_video: Optional[Tuple[Path, List[float], list]] = None,
     show_chapter_titles: bool = True,
+    target_voice_dur: Optional[float] = None,
 ):
     sid = sc["id"]
     lead_in = float(sc.get("lead_in_s", 1.2))
@@ -1607,7 +1617,8 @@ def render_language_scene(
         for i in range(max(0, len(beats_cfg) - 1))
     )
     voice_dur = probe_duration(voice_p)
-    total_dur = voice_dur + lead_in + breathe + trans_pad
+    effective_voice_dur = max(voice_dur, float(target_voice_dur)) if target_voice_dur is not None else voice_dur
+    total_dur = effective_voice_dur + lead_in + breathe + trans_pad
 
     words, segments = ([], [])
     pauses = wa.detect_pauses_ffmpeg(voice_p, lead_in) if wa else []
@@ -1632,7 +1643,7 @@ def render_language_scene(
     if reuse_video is not None:
         v_scene, beat_starts, plan = reuse_video
         for bi, (beat, asset_p, _) in enumerate(plan):
-            if beat.get("type") == "video" and asset_p and (beat.get("doc_macro") or "_doc_" in asset_p.name and "highlight" in asset_p.name):
+            if beat.get("type") == "video" and asset_p and (beat.get("doc_macro") or ("_doc_" in asset_p.name.lower() and "highlight" in asset_p.name.lower())):
                 doc_highlight_indices.append(bi)
     else:
         plan = allocate_beats_whisper_and_pause(beats_cfg, asset_dirs, total_dur, lang, words, pauses, ts_list=ts_list, lead_in=lead_in)
@@ -1648,7 +1659,7 @@ def render_language_scene(
                 render_archival_callout_clip(asset_p, beat, lang, b_dur, b_out, draft=draft)
             elif btype == "video":
                 is_doc_macro = bool(beat.get("doc_macro", False)) or (
-                    asset_p is not None and "_doc_" in asset_p.name and "highlight" in asset_p.name and beat.get("doc_macro", True)
+                    asset_p is not None and "_doc_" in asset_p.name.lower() and "highlight" in asset_p.name.lower() and beat.get("doc_macro", True)
                 )
                 if is_doc_macro:
                     render_macro_lightbox_doc_highlight(
@@ -1687,7 +1698,7 @@ def render_language_scene(
         beat_starts = concat_clips_cinema_transitions(clips_with_modes, v_scene, draft=draft)
 
     actual_dur = probe_duration(v_scene)
-    min_req_dur = voice_dur + lead_in + breathe
+    min_req_dur = effective_voice_dur + lead_in + breathe
     if actual_dur < min_req_dur - 0.08:
         pad_s = (min_req_dur - actual_dur) + 0.12
         v_padded = cache_dir / f"{sid}_{lang}_video_padded.mp4"
@@ -1882,12 +1893,17 @@ def main(argv: Optional[List[str]] = None):
         if not bgm_p or (render_en and not ve) or (render_vi and not vv):
             raise FileNotFoundError(f"Missing voice or BGM for {sid}: ve={ve}, vv={vv}, bgm={bgm_p}")
 
+        slot_voice_dur: Optional[float] = None
+        if render_en and render_vi and ve and vv:
+            slot_voice_dur = max(probe_duration(ve), probe_duration(vv))
+
         en_vis = None
         can_reuse = False
         if render_en:
             en_mp4, en_segs, en_vis = render_language_scene(
                 sc, "en", ve, bgm_p, foley_p, lut_p, asset_dirs, sfx_dirs, voice_en_dirs, ep_dir, cache_dir, enable_whisper, args.draft,
                 show_chapter_titles=show_chapter_titles,
+                target_voice_dur=slot_voice_dur,
             )
             en_scene_mp4s[sid] = en_mp4
             for s in en_segs:
@@ -1903,6 +1919,7 @@ def main(argv: Optional[List[str]] = None):
                 sc, "vi", vv, bgm_p, foley_p, lut_p, asset_dirs, sfx_dirs, voice_vi_dirs, ep_dir, cache_dir, enable_whisper, args.draft,
                 reuse_video=en_vis if can_reuse else None,
                 show_chapter_titles=show_chapter_titles,
+                target_voice_dur=slot_voice_dur,
             )
             vi_scene_mp4s[sid] = vi_mp4
             for s in vi_segs:

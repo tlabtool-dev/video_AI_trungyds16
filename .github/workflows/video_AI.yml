@@ -255,6 +255,7 @@ jobs:
       - name: Stage Git-Pinned Factory Shims & Selective Share_Core Media Sync
         if: env.IS_FAST_PACK != 'true'
         run: |
+          rm -rf work/shared_core/00_TLabtool_Cinema_Factory_v7
           mkdir -p work/shared_core/00_TLabtool_Cinema_Factory_v7
           # Pin legacy shim filenames to THIS exact Git commit (NEVER pull .py scripts from Drive!)
           cp scripts/*.py work/shared_core/00_TLabtool_Cinema_Factory_v7/
@@ -361,28 +362,26 @@ jobs:
 
           draft = os.environ.get("DRAFT_MODE") == "true"
           cands = []
-          for pat in (r"(?:^|_)full_en", r"_en(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$", r"(?:^|_)full_vi", r"_vi(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$"):
-              rx = re.compile(pat, re.IGNORECASE)
-              hits = [
-                  p for p in sorted(out_dir.iterdir())
-                  if p.is_file() and p.suffix.lower() == ".mp4" and p.stat().st_size > 10000
-                  and not p.name.lower().startswith("short_") and "demo" not in p.name.lower() and "preview" not in p.name.lower()
-                  and (draft or "draft" not in p.name.lower())
-                  and rx.search(p.name)
-              ]
-              if hits:
-                  cands = sorted(hits, key=lambda p: p.stat().st_size, reverse=True)
-                  break
+          if out_dir.is_dir():
+              for pat in (r"(?:^|_)full_en", r"_en(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$", r"(?:^|_)full_vi", r"_vi(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$"):
+                  rx = re.compile(pat, re.IGNORECASE)
+                  hits = [
+                      p for p in sorted(out_dir.iterdir())
+                      if p.is_file() and p.suffix.lower() == ".mp4" and p.stat().st_size > 10000
+                      and not p.name.lower().startswith("short_") and "demo" not in p.name.lower() and "preview" not in p.name.lower()
+                      and (draft or "draft" not in p.name.lower())
+                      and rx.search(p.name)
+                  ]
+                  if hits:
+                      cands = sorted(hits, key=lambda p: p.stat().st_size, reverse=True)
+                      break
 
           if not cands:
               print("INFO: No Full MP4 found in output/; skipping QC contact sheet.")
           else:
+              from factory.media_probe import probe_duration as _probe_dur
               vid = cands[0]
-              dur_str = subprocess.check_output(
-                  ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(vid)],
-                  text=True, encoding="utf-8", errors="replace",
-              ).strip()
-              dur = max(1.0, float(dur_str or "60.0"))
+              dur = max(1.0, float(_probe_dur(vid) or 60.0))
               tw, th, cols, rows, pad = 480, 270, 5, 6, 4
               sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (0, 0, 0))
               font = None
@@ -435,7 +434,7 @@ jobs:
           SHORTS_COUNT: ${{ github.event.inputs.shorts_count || '3' }}
         run: |
           python3 - << 'EOF'
-          import os, re, subprocess
+          import json, os, re, subprocess
           from pathlib import Path
 
           ep_dir = Path(os.environ["LOCAL_EP_DIR"])
@@ -504,8 +503,13 @@ jobs:
                   cmd.append("--legacy_fast_pack")
           if not is_fast and not is_marathon:
               for m_path in (ep_dir / "episode.json", ep_dir / "manifest.json", ep_dir / "code" / "manifest.json"):
-                  if m_path.is_file() and '"export_srt": true' in m_path.read_text(encoding="utf-8", errors="replace"):
-                      cmd.append("--expect_srt")
+                  if m_path.is_file():
+                      try:
+                          m_cfg = json.loads(m_path.read_text(encoding="utf-8", errors="replace"))
+                          if bool(m_cfg.get("export_srt", True)) and bool(m_cfg.get("enable_whisper_align", True)):
+                              cmd.append("--expect_srt")
+                      except Exception:
+                          pass
                       break
 
           res = subprocess.run(cmd, encoding="utf-8", errors="replace")
@@ -515,17 +519,23 @@ jobs:
 
       - name: Push rendered output/ back to Google Drive (0 MB Artifact)
         run: |
-          if [ "${EP_RCLONE_REMOTE}" = "gdrive:" ]; then
-            OUT_DEST="gdrive:output/"
-          else
-            OUT_DEST="${EP_RCLONE_REMOTE%/}/output/"
-          fi
-          eval rclone copy "${LOCAL_EP_DIR}/output/" "\"${OUT_DEST}\"" ${EP_RCLONE_FLAGS} \
-            --drive-chunk-size 256M --transfers=1 --checkers=2 \
-            --tpslimit 2 --tpslimit-burst 2 --drive-pacer-min-sleep 200ms \
-            --retries=8 --low-level-retries=15 --retries-sleep=30s \
-            --stats=60s --stats-one-line
-          echo "Render & Drive sync completed!"
+          python3 - << 'EOF'
+          import os, shlex, subprocess
+          remote = os.environ["EP_RCLONE_REMOTE"]
+          local_out = f"{os.environ['LOCAL_EP_DIR']}/output/"
+          out_dest = "gdrive:output/" if remote == "gdrive:" else f"{remote.rstrip('/')}/output/"
+          extra_flags = shlex.split(os.environ.get("EP_RCLONE_FLAGS", ""))
+          cmd = [
+              "rclone", "copy", local_out, out_dest,
+              *extra_flags,
+              "--drive-chunk-size", "256M", "--transfers=1", "--checkers=2",
+              "--tpslimit", "2", "--tpslimit-burst", "2", "--drive-pacer-min-sleep", "200ms",
+              "--retries=8", "--low-level-retries=15", "--retries-sleep=30s",
+              "--stats=60s", "--stats-one-line",
+          ]
+          subprocess.run(cmd, check=True)
+          print("Render & Drive sync completed!")
+          EOF
 
       - name: Enforce Post-Render Audit Verdict
         if: steps.post_audit.outputs.audit_rc != '0'

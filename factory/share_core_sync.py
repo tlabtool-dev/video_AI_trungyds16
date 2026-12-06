@@ -107,7 +107,7 @@ def extract_needed_filenames(configs: list[dict[str, Any]]) -> tuple[list[str], 
                     add(beat.get("file"))
                     add(beat.get("file_en"))
                     add(beat.get("file_vi"))
-                bf_any = str(beat.get("file") or beat.get("file_en") or "")
+                bf_any = str(beat.get("file") or beat.get("file_en") or "").lower()
                 if bool(beat.get("doc_macro", False)) or ("_doc_" in bf_any and "highlight" in bf_any):
                     if beat.get("auto_quill_sfx", True):
                         add(DEFAULT_QUILL_SFX)
