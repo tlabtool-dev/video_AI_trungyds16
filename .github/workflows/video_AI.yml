@@ -1,10 +1,10 @@
-name: TLabtool Science Video Factory v12.0 (Multi-Platform EN + VI + Shorts)
+name: TLabtool Science Video Factory v12.1 (Multi-Platform EN + VI + Shorts)
 
 permissions:
   contents: read
 
 concurrency:
-  group: render-${{ github.event.inputs.episode_dir }}-${{ github.event.inputs.render_mode }}
+  group: render-${{ github.event.inputs.episode_dir }}
   cancel-in-progress: false
 
 env:
@@ -242,7 +242,7 @@ jobs:
               envf.write(f"IS_FAST_PACK={'true' if is_fast_pack else 'false'}\n")
           EOF
 
-      - name: Ensure v12.0 Factory helper scripts are available
+      - name: Ensure v12.1 Factory helper scripts are available
         run: |
           mkdir -p tools
           rclone copy "gdrive:" tools/ \
@@ -345,6 +345,7 @@ jobs:
             --mode "${RENDER_MODE}" \
             --shorts_count "${SHORTS_COUNT}" \
             --max_short_dur 58 \
+            --report_created "${LOCAL_EP_DIR}/.packager_created.json" \
             $FLAG
 
       - name: Generate 30-Frame Visual QC Contact Sheet (Fast-Seek)
@@ -430,7 +431,7 @@ jobs:
               print(f"QC Contact Sheet generated successfully from {vid.name} ({dur/60:.1f} min video).")
           EOF
 
-      - name: Post-Render Automated Audit Gate (v12.0)
+      - name: Post-Render Automated Audit Gate (v12.1)
         id: post_audit
         env:
           DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
@@ -497,6 +498,14 @@ jobs:
           ]
           if draft:
               cmd.append("--draft")
+          if is_marathon:
+              cmd.append("--lightweight")
+          if is_fast:
+              created_mf = ep_dir / ".packager_created.json"
+              if created_mf.is_file():
+                  cmd.extend(["--created_manifest", str(created_mf)])
+              if render_mode == "pack_vi_shorts_fast":
+                  cmd.append("--legacy_fast_pack")
           if not is_fast and not is_marathon:
               for m_path in (ep_dir / "manifest.json", ep_dir / "code" / "manifest.json"):
                   if m_path.is_file() and '"export_srt": true' in m_path.read_text(encoding="utf-8", errors="replace"):
@@ -525,5 +534,5 @@ jobs:
       - name: Enforce Post-Render Audit Verdict
         if: steps.post_audit.outputs.audit_rc != '0'
         run: |
-          echo "ERROR: v12.0 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
+          echo "ERROR: v12.1 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
           exit 1
