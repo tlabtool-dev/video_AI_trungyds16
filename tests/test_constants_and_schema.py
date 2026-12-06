@@ -188,6 +188,17 @@ def test_remaster_and_marathon_use_shared_constants_and_no_popen_deadlock():
     assert remaster_s1.BLACKLIST == set(C.BLACKLIST_ASSETS)
     assert remaster_s1.MIN_TRIM_RULES == dict(C.MIN_TRIM_RULES)
     assert marathon.OUTRO_DURATION_S == C.OUTRO_DEFAULT_DUR_S
+    s3 = marathon.SEASON_CATALOG["season_3"]
+    assert s3["output_prefix"] == "TLabtool_Season3_Complete_The_Code_Of_Life"
+    assert s3["folder_root_id"]
+    assert len(s3["episodes"]) == 5
+    assert [e["key"] for e in s3["episodes"]] == [
+        "Ep18_Pasteur",
+        "Ep19_Darwin",
+        "Ep20_Mendel",
+        "Ep21_Morgan",
+        "Ep22_Franklin",
+    ]
     for mod_name in ("renderer.py", "remaster_s1.py"):
         src = (REPO_ROOT / "factory" / mod_name).read_text(encoding="utf-8")
         tree = ast.parse(src)

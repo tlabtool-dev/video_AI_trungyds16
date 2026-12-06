@@ -1235,13 +1235,13 @@ def build_scene_audio(
     bgm_swell: Optional[Dict[str, float]] = None,
 ):
     """v13.1 Mastering: BBC Horizon Voice (-16 LUFS), BGM 2.5kHz Pocket + Sidechain, Optional Swell, Sub-Drop, Soft Foley."""
-    delay_ms = int(round(lead_in * 1000))
     cmd = ["ffmpeg", "-y", "-nostdin", "-i", str(voice_mp3), "-stream_loop", "-1", "-i", str(bgm_mp3)]
 
     bgm_chain = (
         f"[1:a]atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
         f"equalizer=f=2500:t=q:w=1.2:g=-2.5,"
-        f"acompressor=threshold=-20dB:ratio=2.2:attack=40:release=350,loudnorm=I=-16.0:TP=-2.0:LRA=8,"
+        f"acompressor=threshold=-20dB:ratio=2.2:attack=40:release=350,"
+        f"loudnorm=I=-16.0:TP=-2.0:LRA=8,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
         f"volume={bgm_vol:.3f},afade=t=in:st=0:d=1.4,afade=t=out:st={max(0.1, total_dur - 1.6):.3f}:d=1.6"
     )
     use_drop = bgm_drop_t is not None and 2.0 < bgm_drop_t < total_dur - 2.5
@@ -1258,13 +1258,22 @@ def build_scene_audio(
         bgm_chain += f",volume='{vol_expr}':eval=frame"
     bgm_chain += "[bgm_base];"
 
+    voice_base = (
+        f"[0:a]highpass=f=65,equalizer=f=180:t=q:w=1.2:g=1.5,equalizer=f=3200:t=q:w=1.4:g=1.8,"
+        f"acompressor=threshold=-18dB:ratio=2.4:attack=15:release=180:makeup=1.0,"
+        f"loudnorm=I=-16.0:TP=-1.5:LRA=7,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    )
+    if lead_in > 0.005:
+        voice_chain = (
+            f"{voice_base}[v_raw];"
+            f"anullsrc=r=44100:cl=stereo:d={lead_in:.3f}[v_sil];"
+            f"[v_sil][v_raw]concat=n=2:v=0:a=1,apad=pad_dur=20,atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,asplit=2[v_main][v_sc];"
+        )
+    else:
+        voice_chain = f"{voice_base},apad=pad_dur=20,atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,asplit=2[v_main][v_sc];"
+
     fc_parts = [
-        (
-            f"[0:a]highpass=f=65,equalizer=f=180:t=q:w=1.2:g=1.5,equalizer=f=3200:t=q:w=1.4:g=1.8,"
-            f"acompressor=threshold=-18dB:ratio=2.4:attack=15:release=180:makeup=1.0,"
-            f"loudnorm=I=-16.0:TP=-1.5:LRA=7,adelay={delay_ms}|{delay_ms},"
-            f"apad=pad_dur=20,atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,asplit=2[v_main][v_sc];"
-        ),
+        voice_chain,
         bgm_chain,
         f"[bgm_base][v_sc]sidechaincompress=threshold=0.03:ratio=2.8:attack=150:release=850:makeup=1.0[bgm_duck];",
     ]
@@ -1293,18 +1302,25 @@ def build_scene_audio(
         cmd += ["-stream_loop", "-1", "-i", str(foley_mp3)]
         fc_parts.append(
             f"[{next_idx}:a]atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,loudnorm=I={foley_lufs:.1f}:TP=-4.0:LRA=6,"
+            f"aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"afade=t=in:st=0:d=1.8,afade=t=out:st={max(0.1, total_dur - 1.8):.3f}:d=1.8[foley_bed];"
         )
         mix_labels.append("[foley_bed]")
         next_idx += 1
 
     if use_drop:
-        sub_ms = int(round(max(0.0, bgm_drop_t - 0.1) * 1000))
-        fc_parts.append(
-            f"sine=frequency=48:sample_rate=44100:duration=2.3,aformat=channel_layouts=stereo,"
-            f"afade=t=in:st=0:d=0.35,afade=t=out:st=1.4:d=0.9,volume=-24dB,"
-            f"adelay={sub_ms}|{sub_ms},apad=pad_dur={total_dur:.2f},atrim=0:{total_dur:.3f}[sub_drop];"
+        sub_t = max(0.0, bgm_drop_t - 0.1)
+        sub_base = (
+            f"sine=frequency=48:sample_rate=44100:duration=2.3,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"afade=t=in:st=0:d=0.35,afade=t=out:st=1.4:d=0.9,volume=-24dB"
         )
+        if sub_t > 0.005:
+            fc_parts.append(
+                f"{sub_base}[sub_raw];anullsrc=r=44100:cl=stereo:d={sub_t:.3f}[sub_sil];"
+                f"[sub_sil][sub_raw]concat=n=2:v=0:a=1,apad=pad_dur={total_dur:.2f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[sub_drop];"
+            )
+        else:
+            fc_parts.append(f"{sub_base},apad=pad_dur={total_dur:.2f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[sub_drop];")
         mix_labels.append("[sub_drop]")
 
     if sfx_events:
@@ -1314,14 +1330,20 @@ def build_scene_audio(
             if start_s < 0.0 or start_s >= total_dur - 0.3:
                 continue
             cmd += ["-i", str(sfx_p)]
-            d_ms = int(round(start_s * 1000))
             fade_out_st = max(0.2, dur_s - 0.55)
-            fc_parts.append(
+            sfx_base = (
                 f"[{next_idx}:a]atrim=start={trim_t0:.3f}:duration={dur_s:.3f},asetpts=PTS-STARTPTS,"
-                f"loudnorm=I=-16.0:TP=-2.0:LRA=8,"
+                f"loudnorm=I=-16.0:TP=-2.0:LRA=8,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                 f"afade=t=in:st=0:d=0.08,afade=t=out:st={fade_out_st:.3f}:d=0.50,"
-                f"volume={vol_db:.1f}dB,adelay={d_ms}|{d_ms},apad=pad_dur={total_dur:.2f},atrim=0:{total_dur:.3f}[sfx_{ei}];"
+                f"volume={vol_db:.1f}dB"
             )
+            if start_s > 0.005:
+                fc_parts.append(
+                    f"{sfx_base}[sfx_{ei}_raw];anullsrc=r=44100:cl=stereo:d={start_s:.3f}[sfx_{ei}_sil];"
+                    f"[sfx_{ei}_sil][sfx_{ei}_raw]concat=n=2:v=0:a=1,apad=pad_dur={total_dur:.2f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[sfx_{ei}];"
+                )
+            else:
+                fc_parts.append(f"{sfx_base},apad=pad_dur={total_dur:.2f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[sfx_{ei}];")
             mix_labels.append(f"[sfx_{ei}]")
             next_idx += 1
 

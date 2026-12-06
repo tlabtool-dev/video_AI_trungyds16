@@ -256,3 +256,39 @@ def test_renderer_max_slow_and_bgm_swell(tmp_path: Path):
     m = probe_media_streams(out_m4a)
     assert m["has_audio"] and abs(m["duration"] - 10.0) < 0.25
 
+
+def test_build_scene_audio_sfx_exact_timestamp(tmp_path: Path):
+    """Ensure delayed SFX cues land at the exact target timestamp rather than collapsing to t=0."""
+    import re
+
+    voice = tmp_path / "silent_voice.mp3"
+    bgm = tmp_path / "silent_bgm.mp3"
+    sfx = tmp_path / "tone_sfx.mp3"
+    out_m4a = tmp_path / "sfx_timing_mix.m4a"
+
+    for p in (voice, bgm):
+        subprocess.run(
+            ["ffmpeg", "-y", "-nostdin", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "8.0", "-ar", "44100", "-ac", "2", "-b:a", "128k", str(p)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    make_test_audio(sfx, duration_s=2.5, freq_hz=1000)
+
+    build_scene_audio(
+        voice, bgm, total_dur=8.0, lead_in=0.5, bgm_vol=0.0, out_m4a=out_m4a,
+        sfx_events=[(sfx, 4.0, -3.0, 2.0, 0.0)],
+    )
+
+    def _mean_db(ss: float, dur: float) -> float:
+        res = subprocess.run(
+            ["ffmpeg", "-nostdin", "-ss", f"{ss:.2f}", "-t", f"{dur:.2f}", "-i", str(out_m4a), "-af", "volumedetect", "-f", "null", "-"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        m_db = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", res.stderr)
+        assert m_db, f"volumedetect missing in:\n{res.stderr}"
+        return float(m_db.group(1))
+
+    assert _mean_db(0.0, 3.0) < -60.0
+    assert _mean_db(4.2, 1.6) > -30.0
+    assert _mean_db(6.5, 1.5) < -60.0
+
+

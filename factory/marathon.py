@@ -23,7 +23,9 @@ Key Guarantees:
 """
 
 import argparse
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -203,6 +205,69 @@ SEASON_CATALOG: Dict[str, Dict[str, Any]] = {
             },
         ],
     },
+    "season_3": {
+        "output_prefix": "TLabtool_Season3_Complete_The_Code_Of_Life",
+        "title_en": "Season 3 Complete: The Code of Life — From Microbes to DNA (Episodes #18–#22)",
+        "title_vi": "Mùa 3 Trọn Bộ: Mật Mã Sự Sống — Từ Vi Sinh Vật Đến Chuỗi Xoắn Kép ADN (Tập #18–#22)",
+        "folder_root_id": "1AAkgdYE7FByO--zJs6DS7C7f0lrBYlsp",
+        "episodes": [
+            {
+                "num": 1,
+                "key": "Ep18_Pasteur",
+                "folder": "Tap_18_Louis_Pasteur",
+                "title_en": "#18 Louis Pasteur: The Battle Against the Invisible World",
+                "title_vi": "#18 Louis Pasteur: Cuộc Chiến Chống Lại Thế Giới Vô Hình",
+                "en_id": "1JqaegYcMJvV3v2bShFmcR-djsa2tFrYX",
+                "vi_id": "1cb0SmXmzlK6_9YdwwkK7bar1gNe6lp9E",
+                "vi_audio_id": "1WUxQDGiasXJFu3NipAMOsr3KPFl0_rAr",
+                "has_outro": "auto",
+            },
+            {
+                "num": 2,
+                "key": "Ep19_Darwin",
+                "folder": "Tap_19_Charles_Darwin",
+                "title_en": "#19 Charles Darwin: The Voyage That Rewrote Life",
+                "title_vi": "#19 Charles Darwin: Hải Trình Viết Lại Sự Sống",
+                "en_id": "1euc5CXZsw8aJkCzTePzqTjbXOCDxyTyU",
+                "vi_id": "1CXEGP_CoBCcRM90MQ3CpYPEssILeGsnH",
+                "vi_audio_id": "11O1w203BRiaJ0NCPBKkR0yqqMdmTqD05",
+                "has_outro": "auto",
+            },
+            {
+                "num": 3,
+                "key": "Ep20_Mendel",
+                "folder": "Tap_20_Gregor_Mendel",
+                "title_en": "#20 Gregor Mendel: The Silent Monk Who Counted Heredity",
+                "title_vi": "#20 Gregor Mendel: Tu Sĩ Thầm Lặng Đếm Quy Luật Di Truyền",
+                "en_id": "1q8VkC6htowEiRwes8f-B4U-GvzFCe9t-",
+                "vi_id": "1EKJuH6351erJ5t4B2SYfCDUoLDhg4dPq",
+                "vi_audio_id": "19MelrJ0HWH67AqIzN0OqgJEVOC2CTOy2",
+                "has_outro": "auto",
+            },
+            {
+                "num": 4,
+                "key": "Ep21_Morgan",
+                "folder": "Tap_21_Thomas_Hunt_Morgan",
+                "title_en": "#21 Thomas Hunt Morgan: The Fly Room & The Map of Chromosomes",
+                "title_vi": "#21 Thomas Hunt Morgan: Căn Phòng Ruồi Giấm & Bản Đồ Nhiễm Sắc Thể",
+                "en_id": "1G9zuTfOczn38MMMa16irCBnf65RJNlfX",
+                "vi_id": "1QJdql42Lc62KwgcTNvQINeQ9729Uvhoz",
+                "vi_audio_id": "1GVfkvN2FHv6raCZ-_SeSjTQ-dIoNn8-o",
+                "has_outro": "auto",
+            },
+            {
+                "num": 5,
+                "key": "Ep22_Franklin",
+                "folder": "Tap_22_Rosalind_Franklin",
+                "title_en": "#22 Rosalind Franklin & Photograph 51: The Unseen Architect of DNA",
+                "title_vi": "#22 Rosalind Franklin & Bức Ảnh 51: Kiến Trúc Sư Bị Lãng Quên Của ADN",
+                "en_id": "1fEtDhi9d6D7Sw01GXt0g0A5Dhdxrzg_z",
+                "vi_id": "1RwGjQ3x5EEb-J36O81q21FuR2ZiCuGZK",
+                "vi_audio_id": "1mcI4PdT2apEWM8RNmLvJtNBIYT3G3RN5",
+                "has_outro": "auto",
+            },
+        ],
+    },
 }
 
 
@@ -221,6 +286,52 @@ def run_cmd(cmd: List[str], check: bool = True, capture: bool = False) -> subpro
 def probe_duration(path: Path) -> float:
     dur = _probe_duration_opt(path)
     return float(dur) if dur is not None else 0.0
+
+
+def resolve_latest_output_id(
+    folder_root_id: str, ep_folder: str, kind: str, remote: str = "gdrive:"
+) -> Optional[str]:
+    """Query Drive episode output/ folder for the newest non-draft EN, VI, or Full_Audio_VI file ID."""
+    if not folder_root_id or not ep_folder:
+        return None
+    patterns = {
+        "en": r"(?:^|_)full_en(?:_[^.]*)?\.mp4$",
+        "vi": r"(?:^|_)full_vi(?:_[^.]*)?\.mp4$",
+        "vi_audio": r"(?:^|_)full_audio_vi(?:_[^.]*)?\.mp3$",
+    }
+    rx_str = patterns.get(kind)
+    if not rx_str:
+        return None
+    rx = re.compile(rx_str, re.IGNORECASE)
+    res = run_cmd(
+        ["rclone", "lsjson", f"{remote}{ep_folder}/output", f"--drive-root-folder-id={folder_root_id}"],
+        check=False,
+        capture=True,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    try:
+        items = json.loads(res.stdout)
+    except Exception:
+        return None
+    cands = []
+    for it in items:
+        if it.get("IsDir"):
+            continue
+        name = str(it.get("Name", ""))
+        low = name.lower()
+        if any(skip in low for skip in ("draft", "demo", "preview", "short_")):
+            continue
+        if int(it.get("Size", 0)) < 100_000:
+            continue
+        if rx.search(low):
+            cands.append(it)
+    if not cands:
+        return None
+    cands.sort(key=lambda x: str(x.get("ModTime", "")), reverse=True)
+    chosen = cands[0]
+    print(f"  [DYNAMIC RESOLVE] {ep_folder} ({kind}) -> {chosen['Name']} (id={chosen['ID']})")
+    return str(chosen["ID"])
 
 
 def download_by_file_id(file_id: str, dest_path: Path, remote: str = "gdrive:") -> Path:
@@ -504,7 +615,7 @@ def concat_segments(segment_paths: List[Path], final_mp4: Path) -> None:
     list_txt = final_mp4.parent / f"{final_mp4.stem}_concat.txt"
     with list_txt.open("w", encoding="utf-8") as f:
         for seg in segment_paths:
-            escaped = str(seg.resolve()).replace("'", "'\\''")
+            escaped = str(seg.resolve()).replace("\\", "/").replace("'", "'\\''")
             f.write(f"file '{escaped}'\n")
     run_cmd(
         [
@@ -558,11 +669,16 @@ def stitch_vi_audio_only(
         print(f"\n--- [{idx + 1}/{total_eps}] {title} ---")
 
         vi_audio_id = ep.get("vi_audio_id", "")
+        if cfg.get("folder_root_id") and ep.get("folder"):
+            vi_audio_id = resolve_latest_output_id(cfg["folder_root_id"], ep["folder"], "vi_audio", remote=remote) or vi_audio_id
         if vi_audio_id:
             src_aud_path = download_by_file_id(vi_audio_id, raw_dir / f"{ep_key}_vi.mp3", remote=remote)
         else:
             # Ep03 fallback: pull VI video once and extract audio stream without video re-encode
-            raw_vid_path = download_by_file_id(ep["vi_id"], raw_dir / f"{ep_key}_vi.mp4", remote=remote)
+            vi_vid_id = ep["vi_id"]
+            if cfg.get("folder_root_id") and ep.get("folder"):
+                vi_vid_id = resolve_latest_output_id(cfg["folder_root_id"], ep["folder"], "vi", remote=remote) or vi_vid_id
+            raw_vid_path = download_by_file_id(vi_vid_id, raw_dir / f"{ep_key}_vi.mp4", remote=remote)
             src_aud_path = raw_dir / f"{ep_key}_vi.mp3"
             run_cmd(
                 [
@@ -622,7 +738,7 @@ def stitch_vi_audio_only(
     list_txt = seg_dir / "concat_vi_audio.txt"
     with list_txt.open("w", encoding="utf-8") as f:
         for seg in segment_paths:
-            escaped = str(seg.resolve()).replace("'", "'\\''")
+            escaped = str(seg.resolve()).replace("\\", "/").replace("'", "'\\''")
             f.write(f"file '{escaped}'\n")
 
     print(f"\n[CONCAT AUDIO-VI] Stitching {len(segment_paths)} audio segments -> {mp3_path.name}")
@@ -695,15 +811,22 @@ def stitch_language(
 
         print(f"\n--- [{idx + 1}/{total_eps}] {title} ---")
         raw_vid_id = ep[f"{lang}_id"]
+        if cfg.get("folder_root_id") and ep.get("folder"):
+            raw_vid_id = resolve_latest_output_id(cfg["folder_root_id"], ep["folder"], lang, remote=remote) or raw_vid_id
         audio_override_path: Optional[Path] = None
 
         if raw_vid_id:
             raw_vid_path = download_by_file_id(raw_vid_id, raw_dir / f"{ep_key}_{lang}.mp4", remote=remote)
         else:
             print(f"  [MUX-VI] No separate {lang.upper()} video for {ep_key}; pulling EN video + Full_Audio_VI.mp3")
-            raw_vid_path = download_by_file_id(ep["en_id"], raw_dir / f"{ep_key}_en_for_vi.mp4", remote=remote)
+            en_id = ep["en_id"]
+            vi_aud_id = ep["vi_audio_id"]
+            if cfg.get("folder_root_id") and ep.get("folder"):
+                en_id = resolve_latest_output_id(cfg["folder_root_id"], ep["folder"], "en", remote=remote) or en_id
+                vi_aud_id = resolve_latest_output_id(cfg["folder_root_id"], ep["folder"], "vi_audio", remote=remote) or vi_aud_id
+            raw_vid_path = download_by_file_id(en_id, raw_dir / f"{ep_key}_en_for_vi.mp4", remote=remote)
             audio_override_path = download_by_file_id(
-                ep["vi_audio_id"], raw_dir / f"{ep_key}_vi.mp3", remote=remote
+                vi_aud_id, raw_dir / f"{ep_key}_vi.mp3", remote=remote
             )
 
         orig_dur = probe_duration(raw_vid_path)
@@ -811,7 +934,7 @@ def push_to_drive(local_file: Path, dest_folder_id: str, remote: str = "gdrive:"
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="TLabtool Season Marathon Stitcher (Single Outro + Audio-Only VI)")
-    parser.add_argument("--season", choices=["season_1", "season_2"], required=True)
+    parser.add_argument("--season", choices=sorted(SEASON_CATALOG.keys()), required=True)
     parser.add_argument(
         "--langs",
         default="en,vi_audio",
