@@ -1,0 +1,5 @@
+opencv-python-headless>=4.10,<6
+pillow>=10.0
+numpy>=1.26
+jsonschema>=4.20
+faster-whisper>=1.0

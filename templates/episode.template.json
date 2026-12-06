@@ -1,0 +1,71 @@
+{
+  "episode_id": "Tap_23_Episode_Name",
+  "season": 3,
+  "episode_number": 23,
+  "version": "13.0-git-first-zero-drift",
+  "title_en": "Episode Title (EN)",
+  "title_vi": "Tiêu Đề Tập Phim (VI)",
+  "lut_file": "tlabtool_warm_obsidian_35mm.cube",
+  "enable_whisper_align": true,
+  "export_srt": true,
+  "act_xfade_s": 0.85,
+  "show_chapter_titles": true,
+  "outro": {
+    "video_file": "TLabtool_Cinema_Outro_Mute.mp4",
+    "bgm_file": "bgm_outro_serene.mp3",
+    "duration_s": 24.0
+  },
+  "scenes": [
+    {
+      "id": "s00",
+      "title": "Cold Open — Approved Prebuilt Intro",
+      "is_prebuilt_intro": true,
+      "file_en": "ep23_intro_en.mp4",
+      "file_vi": "ep23_intro_vi.mp4"
+    },
+    {
+      "id": "s01",
+      "chapter_en": "Act I — The Central Conflict",
+      "chapter_vi": "Hồi I — Xung Đột Cốt Lõi",
+      "bgm": "bgm_warmth_real.mp3",
+      "bgm_vol": 0.30,
+      "ambient_foley": "foley_fireplace_study_warm.mp3",
+      "foley_lufs": -25.0,
+      "lead_in_s": 0.8,
+      "breathe_s": 1.6,
+      "bgm_drop_en": "everything changed",
+      "bgm_drop_vi": "mọi thứ đã thay đổi",
+      "visual_beats": [
+        {
+          "type": "portrait_25d",
+          "is_portrait": true,
+          "file": "ep23_01_subject_portrait.jpg",
+          "camera_style": "parallax_push",
+          "start_s_en": 0.0,
+          "start_s_vi": 0.0,
+          "card_side": "right",
+          "card_kicker_en": "ARCHIVE  ·  YEAR",
+          "card_kicker_vi": "TƯ LIỆU  ·  NĂM",
+          "card_title_en": "Subject Name",
+          "card_title_vi": "Tên Nhân Vật",
+          "card_lines_en": [
+            "Core historical role or scientific breakthrough"
+          ],
+          "card_lines_vi": [
+            "Vai trò lịch sử hoặc bước ngoặt khoa học cốt lõi"
+          ],
+          "transition": "ink_bloom",
+          "credit": "Subject Name · Wikimedia Commons Public Domain"
+        },
+        {
+          "type": "video",
+          "file": "ai_ep23_01_hero_nologo.mp4",
+          "start_s_en": 12.0,
+          "start_s_vi": 12.0,
+          "skip_lut": false,
+          "transition": "dissolve"
+        }
+      ]
+    }
+  ]
+}

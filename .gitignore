@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+work/
+cache_clips/
+cache_packager/
+.DS_Store
+Thumbs.db

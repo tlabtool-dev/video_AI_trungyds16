@@ -1,0 +1,41 @@
+name: Factory CI Smoke Test (Unit + Synthetic E2E)
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main, factory-v2]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-smoke-3.11-${{ hashFiles('requirements*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-smoke-3.11-
+
+      - name: Install ffmpeg, fonts & test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-noto-core
+          pip install -q opencv-python-headless pillow numpy jsonschema pytest
+
+      - name: Run full pytest suite (Schema + Validator + Adapter + Real FFmpeg E2E)
+        run: |
+          pytest -v --durations=10

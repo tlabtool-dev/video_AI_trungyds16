@@ -1,4 +1,4 @@
-name: TLabtool Science Video Factory v12.1 (Multi-Platform EN + VI + Shorts)
+name: TLabtool Cinema Factory v13.0 (Git-First EN + VI + Shorts)
 
 permissions:
   contents: read
@@ -9,15 +9,14 @@ concurrency:
 
 env:
   SHARE_CORE_FOLDER_ID: '1jvfBX7efEKBHl2ckzwqs6DedorKPb26h'
-  FACTORY_V7_FOLDER_ID: '1kB7mKG6025KeBpi4v8LxmPyekbwb10sw'
 
 on:
   workflow_dispatch:
     inputs:
       episode_dir:
-        description: 'Tên tập, đường dẫn lồng (Season_III/Ep19...), TenTap::ID hoặc DRIVE_FOLDER_ID (nhiều tập cách dấu phẩy)'
+        description: 'Tên tập, đường dẫn lồng (Season_III/Tap_23...), TenTap::ID hoặc DRIVE_FOLDER_ID (nhiều tập cách dấu phẩy)'
         required: true
-        default: 'Tap_06_Ramanujan'
+        default: 'Tap_21_Thomas_Hunt_Morgan'
       render_mode:
         description: 'Chế độ xuất (Mới: full_en_vi_shorts | Tập đã có EN: pack_vi_shorts_fast | Chỉ VN: full_vi_and_shorts_vi)'
         required: false
@@ -78,7 +77,7 @@ jobs:
       matrix:
         ep_spec: ${{ fromJson(needs.plan-folders.outputs.matrix) }}
     steps:
-      - name: Checkout repository
+      - name: Checkout Git-First Factory (Single Source of Truth)
         uses: actions/checkout@v4
 
       - name: Setup Python 3.11
@@ -92,11 +91,12 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/huggingface
-          key: ${{ runner.os }}-pip-3.11-tlabtool-v2
+          key: ${{ runner.os }}-pip-3.11-tlabtool-v13-${{ hashFiles('requirements.txt') }}
           restore-keys: |
+            ${{ runner.os }}-pip-3.11-tlabtool-v13-
             ${{ runner.os }}-pip-3.11-
 
-      - name: Install missing system & Python dependencies
+      - name: Install system & pinned Python dependencies
         run: |
           PKGS=""
           command -v ffmpeg >/dev/null 2>&1 || PKGS="$PKGS ffmpeg"
@@ -106,8 +106,8 @@ jobs:
           if [ -n "$PKGS" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq $PKGS
           fi
-          pip install -q edge-tts gTTS opencv-python-headless pillow numpy faster-whisper
-          python3 -c "import faster_whisper; print('faster-whisper OK:', faster_whisper.__version__)"
+          pip install -q -r requirements.txt
+          python3 -c "import factory, faster_whisper, jsonschema, cv2; print('Factory v' + factory.__version__, '| faster-whisper:', faster_whisper.__version__)"
 
       - name: Configure rclone from GitHub Secret
         env:
@@ -139,7 +139,7 @@ jobs:
           print("Configured rclone remote alias 'gdrive:' cleanly.")
           EOF
 
-      - name: Resolve & Pull Episode (2-Drive Auto-Detect + Folder-ID)
+      - name: Resolve & Pull Episode (v2 4-Part & Legacy Compatible)
         env:
           EP_SPEC: ${{ matrix.ep_spec }}
           RENDER_MODE: ${{ github.event.inputs.render_mode || 'full_en_vi_shorts' }}
@@ -203,11 +203,12 @@ jobs:
               sys.exit(1)
 
           remote_src, extra_flags = chosen
-          print(f"[Resolved Drive Source] -> {local_ep_dir} (mode={render_mode}, fast_pack={is_fast_pack}, shared={'--drive-shared-with-me' in extra_flags})")
+          print(f"[Resolved Drive Source] -> {local_ep_dir} (mode={render_mode}, fast_pack={is_fast_pack})")
 
           if is_fast_pack:
               filter_flags = [
                   "--include", "output/**",
+                  "--include", "episode.json",
                   "--include", "manifest.json",
                   "--include", "code/manifest.json",
                   "--include", "chapters_*.txt",
@@ -242,48 +243,33 @@ jobs:
               envf.write(f"IS_FAST_PACK={'true' if is_fast_pack else 'false'}\n")
           EOF
 
-      - name: Ensure v12.1 Factory helper scripts are available
-        run: |
-          mkdir -p tools
-          rclone copy "gdrive:" tools/ \
-            --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
-            --include "preflight_check.py" \
-            --include "postrender_audit.py" \
-            --include "sync_share_core_selective.py" \
-            --include "whisper_aligner.py" \
-            --include "multiplatform_packager.py" \
-            --retries=5 --retries-sleep=5s --stats=0
-          for f in preflight_check.py postrender_audit.py sync_share_core_selective.py whisper_aligner.py multiplatform_packager.py; do
-            if [ ! -f "tools/$f" ] && [ -f "$f" ]; then cp "$f" tools/; fi
-          done
-
-      - name: Restore cached Share_Core assets
+      - name: Restore cached Share_Core media assets
         if: env.IS_FAST_PACK != 'true'
         uses: actions/cache@v4
         with:
           path: work/shared_core
-          key: share-core-${{ env.SHARE_CORE_FOLDER_ID }}-${{ hashFiles('work/**/manifest.json', 'work/**/remaster_config.json') }}
+          key: share-core-${{ env.SHARE_CORE_FOLDER_ID }}-${{ hashFiles('work/**/episode.json', 'work/**/manifest.json', 'work/**/remaster_config.json') }}
           restore-keys: |
             share-core-${{ env.SHARE_CORE_FOLDER_ID }}-
 
-      - name: Selective Share_Core Sync (Multi-Account + Outro + Shared Loops)
+      - name: Stage Git-Pinned Factory Shims & Selective Share_Core Media Sync
         if: env.IS_FAST_PACK != 'true'
         run: |
           mkdir -p work/shared_core/00_TLabtool_Cinema_Factory_v7
-          rclone copy "gdrive:" work/shared_core/00_TLabtool_Cinema_Factory_v7/ \
-            --drive-root-folder-id="${FACTORY_V7_FOLDER_ID}" \
-            --include "render_episode_v7_template.py" \
-            --include "whisper_aligner.py" \
-            --include "tlabtool_warm_obsidian_35mm.cube" \
-            --retries=5 --retries-sleep=5s --stats=0
-          rclone copy "gdrive:" work/shared_core/ --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" --include "BROLL_USAGE_LEDGER.json" --retries=5 --retries-sleep=5s --stats=0 || true
-          python3 tools/sync_share_core_selective.py \
+          # Pin legacy shim filenames to THIS exact Git commit (NEVER pull .py scripts from Drive!)
+          cp scripts/*.py work/shared_core/00_TLabtool_Cinema_Factory_v7/
+          cp factory/assets/tlabtool_warm_obsidian_35mm.cube work/shared_core/00_TLabtool_Cinema_Factory_v7/
+          # Pull ONLY shared media assets + B-roll cooldown ledger from Share_Core
+          rclone copy "gdrive:" work/shared_core/ \
+            --drive-root-folder-id="${SHARE_CORE_FOLDER_ID}" \
+            --include "BROLL_USAGE_LEDGER.json" \
+            --retries=5 --retries-sleep=5s --stats=0 || true
+          python3 -m factory.share_core_sync \
             --episode_dir "${LOCAL_EP_DIR}" \
-            --dest_dir "${LOCAL_EP_DIR}/code/assets" \
             --staging_dir "work/shared_core" \
             --share_core_id "${SHARE_CORE_FOLDER_ID}"
 
-      - name: Pre-Flight Validation Gate (Fail-Fast in ~10s)
+      - name: Pre-Flight Validation Gate (Schema + Zero-Drift Fail-Fast)
         if: env.IS_FAST_PACK != 'true'
         env:
           SKIP_PREFLIGHT: ${{ github.event.inputs.skip_preflight }}
@@ -293,23 +279,24 @@ jobs:
             exit 0
           fi
           EP_BASE="$(basename "${LOCAL_EP_DIR}")"
-          if [[ "$EP_BASE" == *Marathon* || "$EP_BASE" == *Complete_Movie* ]] && [ ! -f "${LOCAL_EP_DIR}/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/remaster_config.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/remaster_config.json" ]; then
-            echo "INFO: Detected Season Marathon stitcher (${EP_BASE}); skipping episode-only preflight_check.py."
+          if [[ "$EP_BASE" == *Marathon* || "$EP_BASE" == *Complete_Movie* ]] && [ ! -f "${LOCAL_EP_DIR}/episode.json" ] && [ ! -f "${LOCAL_EP_DIR}/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/remaster_config.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/remaster_config.json" ]; then
+            echo "INFO: Detected Season Marathon stitcher (${EP_BASE}); skipping episode-only validator."
           else
-            python3 tools/preflight_check.py \
+            python3 -m factory.validator \
               --episode_dir "${LOCAL_EP_DIR}" \
               --shared_core_dir "work/shared_core" \
               --fix
           fi
 
-      - name: Render Episode
+      - name: Render Episode (Git-Pinned Factory Engine)
         if: env.IS_FAST_PACK != 'true'
         env:
           DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
           RENDER_MODE: ${{ github.event.inputs.render_mode || 'full_en_vi_shorts' }}
           SHORTS_COUNT: ${{ github.event.inputs.shorts_count || '3' }}
         run: |
-          export PYTHONPATH="${PWD}/tools:${PYTHONPATH:-}"
+          export TLABTOOL_REPO_ROOT="${PWD}"
+          export PYTHONPATH="${PWD}:${PWD}/scripts:${PYTHONPATH:-}"
           export TLABTOOL_RENDER_MODE="${RENDER_MODE}"
           if [ "$RENDER_MODE" = "full_vi_and_shorts_vi" ]; then
             export TLABTOOL_LANGS="vi"
@@ -327,10 +314,19 @@ jobs:
           export TLABTOOL_SHORT_MAX_DUR_S="58"
           FLAG=""
           if [ "$DRAFT_MODE" = "true" ]; then FLAG="--draft"; fi
-          SCRIPT="${LOCAL_EP_DIR}/github_factory/render_episode.py"
-          if [ ! -f "$SCRIPT" ]; then SCRIPT="${LOCAL_EP_DIR}/code/render_factory.py"; fi
-          if [ ! -f "$SCRIPT" ]; then SCRIPT="render_episode.py"; fi
-          python3 "$SCRIPT" --episode_dir "${LOCAL_EP_DIR}" --share_core_dir "work/shared_core" $FLAG
+
+          if [ -f "${LOCAL_EP_DIR}/episode.json" ] || [ -f "${LOCAL_EP_DIR}/manifest.json" ] || [ -f "${LOCAL_EP_DIR}/code/manifest.json" ]; then
+            echo "[Git-First] Running factory.renderer directly (v2 / Cinema Prestige manifest)"
+            python3 -m factory.renderer --episode_dir "${LOCAL_EP_DIR}" --share_core_dir "work/shared_core" $FLAG
+          elif [ -f "${LOCAL_EP_DIR}/remaster_config.json" ] || [ -f "${LOCAL_EP_DIR}/code/remaster_config.json" ]; then
+            echo "[Git-First] Running factory.remaster_s1 for Season 1 Remaster"
+            python3 -m factory.remaster_s1 --episode_dir "${LOCAL_EP_DIR}" --share_core_dir "work/shared_core" $FLAG
+          else
+            SCRIPT="${LOCAL_EP_DIR}/github_factory/render_episode.py"
+            if [ ! -f "$SCRIPT" ]; then SCRIPT="${LOCAL_EP_DIR}/code/render_factory.py"; fi
+            echo "[Legacy Fallback] Running custom episode entrypoint: $SCRIPT"
+            python3 "$SCRIPT" --episode_dir "${LOCAL_EP_DIR}" --share_core_dir "work/shared_core" $FLAG
+          fi
 
       - name: Multi-Platform Packager (Full VI + Shorts EN/VI)
         env:
@@ -340,7 +336,7 @@ jobs:
         run: |
           FLAG=""
           if [ "$DRAFT_MODE" = "true" ]; then FLAG="--draft"; fi
-          python3 tools/multiplatform_packager.py \
+          python3 -m factory.packager \
             --episode_dir "${LOCAL_EP_DIR}" \
             --mode "${RENDER_MODE}" \
             --shorts_count "${SHORTS_COUNT}" \
@@ -431,7 +427,7 @@ jobs:
               print(f"QC Contact Sheet generated successfully from {vid.name} ({dur/60:.1f} min video).")
           EOF
 
-      - name: Post-Render Automated Audit Gate (v12.1)
+      - name: Post-Render Automated Audit Gate (v13.0)
         id: post_audit
         env:
           DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
@@ -462,7 +458,7 @@ jobs:
                   for p in out_dir.iterdir()
               ) if out_dir.is_dir() else False
 
-          if is_marathon and not (ep_dir / "manifest.json").is_file() and not (ep_dir / "code" / "manifest.json").is_file():
+          if is_marathon and not any((ep_dir / rel).is_file() for rel in ("episode.json", "manifest.json", "code/manifest.json")):
               if draft and render_mode == "full_en_vi_shorts":
                   exp_langs = "en"
               elif render_mode == "full_en_only":
@@ -490,7 +486,7 @@ jobs:
                   exp_shorts = "en,vi" if (shorts_count > 0 and not is_trailer) else ""
 
           cmd = [
-              "python3", "tools/postrender_audit.py",
+              "python3", "-m", "factory.auditor",
               "--output_dir", str(out_dir),
               "--episode_name", ep_base,
               "--expect_langs", exp_langs,
@@ -507,7 +503,7 @@ jobs:
               if render_mode == "pack_vi_shorts_fast":
                   cmd.append("--legacy_fast_pack")
           if not is_fast and not is_marathon:
-              for m_path in (ep_dir / "manifest.json", ep_dir / "code" / "manifest.json"):
+              for m_path in (ep_dir / "episode.json", ep_dir / "manifest.json", ep_dir / "code" / "manifest.json"):
                   if m_path.is_file() and '"export_srt": true' in m_path.read_text(encoding="utf-8", errors="replace"):
                       cmd.append("--expect_srt")
                       break
@@ -534,5 +530,5 @@ jobs:
       - name: Enforce Post-Render Audit Verdict
         if: steps.post_audit.outputs.audit_rc != '0'
         run: |
-          echo "ERROR: v12.1 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
+          echo "ERROR: v13.0 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
           exit 1

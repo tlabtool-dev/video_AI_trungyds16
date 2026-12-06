@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tlabtool.dev/schemas/episode.schema.json",
+  "title": "TLabtool Cinema Factory Episode Manifest",
+  "description": "Strict schema for episode.json (v2 4-part layout) and manifest.json (legacy Tap_01-Tap_22).",
+  "type": "object",
+  "required": ["episode_id", "scenes"],
+  "properties": {
+    "episode_id": {
+      "type": "string",
+      "minLength": 2,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "season": {
+      "type": ["integer", "string"]
+    },
+    "episode_number": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "version": {
+      "type": "string"
+    },
+    "title_en": {
+      "type": "string"
+    },
+    "title_vi": {
+      "type": "string"
+    },
+    "lut_file": {
+      "type": "string"
+    },
+    "lut": {
+      "type": "string"
+    },
+    "enable_whisper_align": {
+      "type": "boolean"
+    },
+    "export_srt": {
+      "type": "boolean"
+    },
+    "act_xfade_s": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 3.0
+    },
+    "show_chapter_titles": {
+      "type": "boolean"
+    },
+    "is_short_or_trailer": {
+      "type": "boolean"
+    },
+    "is_trailer": {
+      "type": "boolean"
+    },
+    "is_marathon": {
+      "type": "boolean"
+    },
+    "allow_missing_intro": {
+      "type": "boolean"
+    },
+    "rules": {
+      "type": "object"
+    },
+    "outro": {
+      "type": "object",
+      "required": ["video_file", "bgm_file"],
+      "properties": {
+        "video_file": { "type": "string", "minLength": 1 },
+        "bgm_file": { "type": "string", "minLength": 1 },
+        "duration_s": { "type": "number", "minimum": 1.0, "maximum": 60.0 }
+      },
+      "additionalProperties": true
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/scene" }
+    },
+    "shorts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/shortSpec" }
+    }
+  },
+  "$defs": {
+    "sfxCue": {
+      "type": "object",
+      "required": ["file"],
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "offset_s": { "type": "number", "minimum": 0.0 },
+        "vol_db": { "type": "number", "minimum": -60.0, "maximum": 12.0 },
+        "dur_s": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 60.0 },
+        "trim_start_s": { "type": "number", "minimum": 0.0 }
+      },
+      "additionalProperties": true
+    },
+    "calloutItem": {
+      "type": "object",
+      "required": ["x", "y", "label_en", "label_vi"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "y": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "ty": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "label_en": { "type": "string", "minLength": 1 },
+        "label_vi": { "type": "string", "minLength": 1 },
+        "desc_en": { "type": "string" },
+        "desc_vi": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "timelineEvent": {
+      "type": "object",
+      "required": ["date", "track", "text_en", "text_vi"],
+      "properties": {
+        "date": { "type": "string", "minLength": 1 },
+        "track": { "type": "string", "enum": ["left", "right", "a", "b", "top", "bottom"] },
+        "text_en": { "type": "string", "minLength": 1 },
+        "text_vi": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": true
+    },
+    "visualBeat": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "video",
+            "image",
+            "portrait_25d",
+            "manuscript_25d",
+            "title_card",
+            "kinetic_quote",
+            "archival_callout",
+            "split_timeline"
+          ]
+        },
+        "file": { "type": "string" },
+        "file_en": { "type": "string" },
+        "file_vi": { "type": "string" },
+        "bg_image": { "type": "string" },
+        "backdrop_video": { "type": "string" },
+        "transition": {
+          "type": "string",
+          "enum": ["dissolve", "ink_bloom", "cut", "fade"]
+        },
+        "skip_lut": { "type": "boolean" },
+        "doc_macro": { "type": "boolean" },
+        "is_portrait": { "type": "boolean" },
+        "logo_verified": { "type": "boolean" },
+        "auto_quill_sfx": { "type": "boolean" },
+        "start_s": { "type": "number", "minimum": 0.0 },
+        "start_s_en": { "type": "number", "minimum": 0.0 },
+        "start_s_vi": { "type": "number", "minimum": 0.0 },
+        "dur_s": { "type": "number", "exclusiveMinimum": 0.0 },
+        "max_dur_s": { "type": "number", "minimum": 2.0 },
+        "trim_start_s": { "type": "number", "minimum": 0.0 },
+        "focus_x": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "focus_y": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "max_zoom": { "type": "number", "minimum": 1.0, "maximum": 3.0 },
+        "ken_burns": { "type": "string" },
+        "camera_style": { "type": "string" },
+        "credit": { "type": "string" },
+        "card_side": { "type": "string", "enum": ["left", "right"] },
+        "card_kicker_en": { "type": "string" },
+        "card_kicker_vi": { "type": "string" },
+        "card_title_en": { "type": "string" },
+        "card_title_vi": { "type": "string" },
+        "card_lines_en": { "type": "array", "items": { "type": "string" } },
+        "card_lines_vi": { "type": "array", "items": { "type": "string" } },
+        "quote_en": { "type": "string" },
+        "quote_vi": { "type": "string" },
+        "author_en": { "type": "string" },
+        "author_vi": { "type": "string" },
+        "year": { "type": ["string", "integer"] },
+        "title_en": { "type": "string" },
+        "title_vi": { "type": "string" },
+        "track_a_en": { "type": "string" },
+        "track_a_vi": { "type": "string" },
+        "track_b_en": { "type": "string" },
+        "track_b_vi": { "type": "string" },
+        "panel_tag_en": { "type": "string" },
+        "panel_tag_vi": { "type": "string" },
+        "panel_title_en": { "type": "string" },
+        "panel_title_vi": { "type": "string" },
+        "trigger_keyword_en": { "type": "string" },
+        "trigger_keyword_vi": { "type": "string" },
+        "callouts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/calloutItem" }
+        },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/timelineEvent" }
+        },
+        "sfx_cues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/sfxCue" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "scene": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "title_en": { "type": "string" },
+        "title_vi": { "type": "string" },
+        "chapter_en": { "type": "string" },
+        "chapter_vi": { "type": "string" },
+        "is_prebuilt_intro": { "type": "boolean" },
+        "file_en": { "type": "string" },
+        "file_vi": { "type": "string" },
+        "voice_en": { "type": "string" },
+        "voice_vi": { "type": "string" },
+        "audio_en": { "type": "string" },
+        "audio_vi": { "type": "string" },
+        "bgm": { "type": "string" },
+        "bgm_vol": { "type": "number", "minimum": 0.0, "maximum": 1.5 },
+        "ambient_foley": { "type": "string" },
+        "foley_lufs": { "type": "number", "minimum": -60.0, "maximum": -6.0 },
+        "lead_in_s": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+        "breathe_s": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+        "bgm_drop_en": { "type": "string" },
+        "bgm_drop_vi": { "type": "string" },
+        "bgm_drop_s": { "type": "number", "minimum": 0.0 },
+        "show_chapter_title": { "type": "boolean" },
+        "visual_beats": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/visualBeat" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "is_prebuilt_intro": { "const": true } },
+            "required": ["is_prebuilt_intro"]
+          },
+          "then": {
+            "required": ["file_en", "file_vi"]
+          },
+          "else": {
+            "required": ["bgm", "visual_beats"],
+            "properties": {
+              "visual_beats": { "minItems": 1 }
+            }
+          }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "shortSpec": {
+      "type": "object",
+      "required": ["id", "scene_id", "start_s", "duration_s"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "scene_id": { "type": "string", "minLength": 1 },
+        "start_s": { "type": "number", "minimum": 0.0 },
+        "duration_s": { "type": "number", "minimum": 5.0, "maximum": 89.5 },
+        "hook_en": { "type": "string" },
+        "hook_vi": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

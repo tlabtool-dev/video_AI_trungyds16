@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tlabtool-cinema-factory"
+version = "13.0.0"
+description = "TLabtool Git-First Bilingual (EN/VI) Documentary Video Production Factory"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["factory*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
