@@ -1,10 +1,10 @@
-name: TLabtool Science Video Factory v11.1 (Zero-Drift Cinema Prestige)
+name: TLabtool Science Video Factory v12.0 (Multi-Platform EN + VI + Shorts)
 
 permissions:
   contents: read
 
 concurrency:
-  group: render-${{ github.event.inputs.episode_dir }}
+  group: render-${{ github.event.inputs.episode_dir }}-${{ github.event.inputs.render_mode }}
   cancel-in-progress: false
 
 env:
@@ -18,6 +18,26 @@ on:
         description: 'Tên tập, đường dẫn lồng (Season_III/Ep19...), TenTap::ID hoặc DRIVE_FOLDER_ID (nhiều tập cách dấu phẩy)'
         required: true
         default: 'Tap_06_Ramanujan'
+      render_mode:
+        description: 'Chế độ xuất (Mới: full_en_vi_shorts | Tập đã có EN: pack_vi_shorts_fast | Chỉ VN: full_vi_and_shorts_vi)'
+        required: false
+        type: choice
+        default: 'full_en_vi_shorts'
+        options:
+          - full_en_vi_shorts
+          - pack_vi_shorts_fast
+          - full_vi_and_shorts_vi
+          - full_en_only
+          - shorts_en_vi_fast
+      shorts_count:
+        description: 'Số lượng Shorts 9:16 mỗi ngôn ngữ (3 hoặc 5; 0 = tắt tự động cắt Shorts)'
+        required: false
+        type: choice
+        default: '3'
+        options:
+          - '3'
+          - '5'
+          - '0'
       draft_mode:
         description: 'Chạy nháp 720p siêu nhanh?'
         required: false
@@ -122,12 +142,15 @@ jobs:
       - name: Resolve & Pull Episode (2-Drive Auto-Detect + Folder-ID)
         env:
           EP_SPEC: ${{ matrix.ep_spec }}
+          RENDER_MODE: ${{ github.event.inputs.render_mode || 'full_en_vi_shorts' }}
         run: |
           python3 - << 'EOF'
           import os, re, shlex, subprocess, sys
           from pathlib import Path
 
           spec = os.environ["EP_SPEC"].strip().strip("/")
+          render_mode = os.environ.get("RENDER_MODE", "full_en_vi_shorts").strip()
+          is_fast_pack = render_mode in ("pack_vi_shorts_fast", "shorts_en_vi_fast")
           folder_id = ""
           rel_path = spec
 
@@ -180,19 +203,32 @@ jobs:
               sys.exit(1)
 
           remote_src, extra_flags = chosen
-          print(f"[Resolved Drive Source] -> {local_ep_dir} (shared={'--drive-shared-with-me' in extra_flags})")
+          print(f"[Resolved Drive Source] -> {local_ep_dir} (mode={render_mode}, fast_pack={is_fast_pack}, shared={'--drive-shared-with-me' in extra_flags})")
+
+          if is_fast_pack:
+              filter_flags = [
+                  "--include", "output/**",
+                  "--include", "manifest.json",
+                  "--include", "code/manifest.json",
+                  "--include", "chapters_*.txt",
+                  "--include", "Chapters_*.txt",
+              ]
+          else:
+              filter_flags = [
+                  "--exclude", "output/**",
+                  "--exclude", "cache_clips/**",
+                  "--exclude", "*.ipynb",
+                  "--exclude", "_old_*",
+                  "--exclude", "*_bak*",
+                  "--exclude", "*_dup*",
+                  "--exclude", "_backup_v1/**",
+                  "--exclude", "_Archive_Legacy/**",
+              ]
 
           copy_cmd = [
               "rclone", "copy", remote_src, f"{local_ep_dir}/",
               *extra_flags,
-              "--exclude", "output/**",
-              "--exclude", "cache_clips/**",
-              "--exclude", "*.ipynb",
-              "--exclude", "_old_*",
-              "--exclude", "*_bak*",
-              "--exclude", "*_dup*",
-              "--exclude", "_backup_v1/**",
-              "--exclude", "_Archive_Legacy/**",
+              *filter_flags,
               "--transfers=8", "--checkers=16", "--fast-list",
               "--retries=5", "--low-level-retries=10", "--retries-sleep=5s",
               "--stats=60s", "--stats-one-line",
@@ -203,9 +239,10 @@ jobs:
               envf.write(f"LOCAL_EP_DIR={local_ep_dir}\n")
               envf.write(f"EP_RCLONE_REMOTE={remote_src}\n")
               envf.write(f"EP_RCLONE_FLAGS={' '.join(shlex.quote(x) for x in extra_flags)}\n")
+              envf.write(f"IS_FAST_PACK={'true' if is_fast_pack else 'false'}\n")
           EOF
 
-      - name: Ensure v11.1 Zero-Drift Factory helper scripts are available
+      - name: Ensure v12.0 Factory helper scripts are available
         run: |
           mkdir -p tools
           rclone copy "gdrive:" tools/ \
@@ -214,12 +251,14 @@ jobs:
             --include "postrender_audit.py" \
             --include "sync_share_core_selective.py" \
             --include "whisper_aligner.py" \
+            --include "multiplatform_packager.py" \
             --retries=5 --retries-sleep=5s --stats=0
-          for f in preflight_check.py postrender_audit.py sync_share_core_selective.py whisper_aligner.py; do
+          for f in preflight_check.py postrender_audit.py sync_share_core_selective.py whisper_aligner.py multiplatform_packager.py; do
             if [ ! -f "tools/$f" ] && [ -f "$f" ]; then cp "$f" tools/; fi
           done
 
       - name: Restore cached Share_Core assets
+        if: env.IS_FAST_PACK != 'true'
         uses: actions/cache@v4
         with:
           path: work/shared_core
@@ -228,6 +267,7 @@ jobs:
             share-core-${{ env.SHARE_CORE_FOLDER_ID }}-
 
       - name: Selective Share_Core Sync (Multi-Account + Outro + Shared Loops)
+        if: env.IS_FAST_PACK != 'true'
         run: |
           mkdir -p work/shared_core/00_TLabtool_Cinema_Factory_v7
           rclone copy "gdrive:" work/shared_core/00_TLabtool_Cinema_Factory_v7/ \
@@ -244,6 +284,7 @@ jobs:
             --share_core_id "${SHARE_CORE_FOLDER_ID}"
 
       - name: Pre-Flight Validation Gate (Fail-Fast in ~10s)
+        if: env.IS_FAST_PACK != 'true'
         env:
           SKIP_PREFLIGHT: ${{ github.event.inputs.skip_preflight }}
         run: |
@@ -262,10 +303,28 @@ jobs:
           fi
 
       - name: Render Episode
+        if: env.IS_FAST_PACK != 'true'
         env:
           DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
+          RENDER_MODE: ${{ github.event.inputs.render_mode || 'full_en_vi_shorts' }}
+          SHORTS_COUNT: ${{ github.event.inputs.shorts_count || '3' }}
         run: |
           export PYTHONPATH="${PWD}/tools:${PYTHONPATH:-}"
+          export TLABTOOL_RENDER_MODE="${RENDER_MODE}"
+          if [ "$RENDER_MODE" = "full_vi_and_shorts_vi" ]; then
+            export TLABTOOL_LANGS="vi"
+          elif [ "$RENDER_MODE" = "full_en_only" ]; then
+            export TLABTOOL_LANGS="en"
+          else
+            export TLABTOOL_LANGS="en,vi"
+          fi
+          if [ "$SHORTS_COUNT" = "0" ]; then
+            export TLABTOOL_SHORTS_LANGS=""
+          else
+            export TLABTOOL_SHORTS_LANGS="${TLABTOOL_LANGS}"
+          fi
+          export TLABTOOL_AUTO_SHORTS_COUNT="${SHORTS_COUNT}"
+          export TLABTOOL_SHORT_MAX_DUR_S="58"
           FLAG=""
           if [ "$DRAFT_MODE" = "true" ]; then FLAG="--draft"; fi
           SCRIPT="${LOCAL_EP_DIR}/github_factory/render_episode.py"
@@ -273,17 +332,53 @@ jobs:
           if [ ! -f "$SCRIPT" ]; then SCRIPT="render_episode.py"; fi
           python3 "$SCRIPT" --episode_dir "${LOCAL_EP_DIR}" --share_core_dir "work/shared_core" $FLAG
 
+      - name: Multi-Platform Packager (Full VI + Shorts EN/VI)
+        env:
+          DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
+          RENDER_MODE: ${{ github.event.inputs.render_mode || 'full_en_vi_shorts' }}
+          SHORTS_COUNT: ${{ github.event.inputs.shorts_count || '3' }}
+        run: |
+          FLAG=""
+          if [ "$DRAFT_MODE" = "true" ]; then FLAG="--draft"; fi
+          python3 tools/multiplatform_packager.py \
+            --episode_dir "${LOCAL_EP_DIR}" \
+            --mode "${RENDER_MODE}" \
+            --shorts_count "${SHORTS_COUNT}" \
+            --max_short_dur 58 \
+            $FLAG
+
       - name: Generate 30-Frame Visual QC Contact Sheet (Fast-Seek)
+        env:
+          DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
         run: |
           python3 - << 'EOF'
-          import os, subprocess, tempfile
+          import os, re, subprocess, tempfile
           from pathlib import Path
           from PIL import Image, ImageDraw, ImageFont
 
           out_dir = Path(os.environ["LOCAL_EP_DIR"]) / "output"
-          cands = sorted(out_dir.glob("*_Full_EN*.mp4"))
+          qc_jpg = out_dir / "QC_Contact_Sheet.jpg"
+          if qc_jpg.is_file() and qc_jpg.stat().st_size > 5000 and os.environ.get("IS_FAST_PACK") == "true":
+              print("INFO: Existing QC_Contact_Sheet.jpg found in fast pack mode; keeping it.")
+              raise SystemExit(0)
+
+          draft = os.environ.get("DRAFT_MODE") == "true"
+          cands = []
+          for pat in (r"(?:^|_)full_en", r"_en(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$", r"(?:^|_)full_vi", r"_vi(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$"):
+              rx = re.compile(pat, re.IGNORECASE)
+              hits = [
+                  p for p in sorted(out_dir.iterdir())
+                  if p.is_file() and p.suffix.lower() == ".mp4" and p.stat().st_size > 10000
+                  and not p.name.lower().startswith("short_") and "demo" not in p.name.lower() and "preview" not in p.name.lower()
+                  and (draft or "draft" not in p.name.lower())
+                  and rx.search(p.name)
+              ]
+              if hits:
+                  cands = sorted(hits, key=lambda p: p.stat().st_size, reverse=True)
+                  break
+
           if not cands:
-              print("INFO: No Full_EN MP4 found in output/; skipping QC contact sheet.")
+              print("INFO: No Full MP4 found in output/; skipping QC contact sheet.")
           else:
               vid = cands[0]
               dur_str = subprocess.check_output(
@@ -291,7 +386,6 @@ jobs:
                   text=True, encoding="utf-8", errors="replace",
               ).strip()
               dur = max(1.0, float(dur_str or "60.0"))
-              qc_jpg = out_dir / "QC_Contact_Sheet.jpg"
               tw, th, cols, rows, pad = 480, 270, 5, 6, 4
               sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (0, 0, 0))
               font = None
@@ -333,33 +427,86 @@ jobs:
                       y = pad + r_idx * (th + pad)
                       sheet.paste(tile, (x, y))
               sheet.save(qc_jpg, quality=90)
-              print(f"QC Contact Sheet generated successfully ({dur/60:.1f} min video).")
+              print(f"QC Contact Sheet generated successfully from {vid.name} ({dur/60:.1f} min video).")
           EOF
 
-      - name: Post-Render Automated Audit Gate (v11.1)
+      - name: Post-Render Automated Audit Gate (v12.0)
         id: post_audit
         env:
           DRAFT_MODE: ${{ github.event.inputs.draft_mode }}
+          RENDER_MODE: ${{ github.event.inputs.render_mode || 'full_en_vi_shorts' }}
+          SHORTS_COUNT: ${{ github.event.inputs.shorts_count || '3' }}
         run: |
-          set +e
-          EP_BASE="$(basename "${LOCAL_EP_DIR}")"
-          if [[ "$EP_BASE" == *Marathon* || "$EP_BASE" == *Complete_Movie* ]] && [ ! -f "${LOCAL_EP_DIR}/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/manifest.json" ] && [ ! -f "${LOCAL_EP_DIR}/remaster_config.json" ] && [ ! -f "${LOCAL_EP_DIR}/code/remaster_config.json" ]; then
-            echo "INFO: Detected Season Marathon stitcher (${EP_BASE}); skipping episode-only postrender_audit.py."
-            echo "audit_rc=0" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          EXTRA=""
-          if [ "$DRAFT_MODE" = "true" ]; then EXTRA="$EXTRA --draft"; fi
-          if grep -q '"export_srt": true' "${LOCAL_EP_DIR}/manifest.json" 2>/dev/null || grep -q '"export_srt": true' "${LOCAL_EP_DIR}/code/manifest.json" 2>/dev/null; then
-            EXTRA="$EXTRA --expect_srt"
-          fi
-          python3 tools/postrender_audit.py \
-            --output_dir "${LOCAL_EP_DIR}/output" \
-            --episode_name "${EP_BASE}" \
-            $EXTRA
-          RC=$?
-          echo "audit_rc=${RC}" >> "${GITHUB_OUTPUT}"
-          exit 0
+          python3 - << 'EOF'
+          import os, re, subprocess
+          from pathlib import Path
+
+          ep_dir = Path(os.environ["LOCAL_EP_DIR"])
+          out_dir = ep_dir / "output"
+          ep_base = ep_dir.name
+          draft = os.environ.get("DRAFT_MODE") == "true"
+          render_mode = os.environ.get("RENDER_MODE", "full_en_vi_shorts").strip()
+          shorts_count = int(os.environ.get("SHORTS_COUNT", "3") or "0")
+          is_fast = os.environ.get("IS_FAST_PACK") == "true"
+
+          low_ep = ep_base.lower()
+          is_marathon = any(t in low_ep for t in ("marathon", "complete_movie"))
+          is_trailer = "trailer" in low_ep
+
+          def has_full(lang_code: str) -> bool:
+              rx = re.compile(rf"(?:^|_)full_{lang_code}(?:_|\.|$)|_{lang_code}(?:_remastered|_withoutro|_v\d+|_draft)?\.mp4$", re.IGNORECASE)
+              return any(
+                  p.is_file() and p.suffix.lower() == ".mp4" and p.stat().st_size > 10000
+                  and not p.name.lower().startswith("short_") and rx.search(p.name)
+                  for p in out_dir.iterdir()
+              ) if out_dir.is_dir() else False
+
+          if is_marathon and not (ep_dir / "manifest.json").is_file() and not (ep_dir / "code" / "manifest.json").is_file():
+              if draft and render_mode == "full_en_vi_shorts":
+                  exp_langs = "en"
+              elif render_mode == "full_en_only":
+                  exp_langs = "en"
+              elif render_mode in ("full_vi_and_shorts_vi", "pack_vi_shorts_fast"):
+                  exp_langs = "en,vi" if has_full("en") else "vi"
+              else:
+                  exp_langs = "en,vi" if has_full("vi") else "en"
+              exp_shorts = ""
+          else:
+              if render_mode == "full_vi_and_shorts_vi":
+                  exp_langs = "vi"
+                  exp_shorts = "vi" if (shorts_count > 0 and not is_trailer) else ""
+              elif render_mode == "full_en_only":
+                  exp_langs = "en"
+                  exp_shorts = "en" if (shorts_count > 0 and not is_trailer) else ""
+              elif render_mode == "shorts_en_vi_fast":
+                  exp_langs = "none"
+                  exp_shorts = "en,vi" if (not is_trailer and has_full("en")) else ("vi" if not is_trailer else "")
+              elif render_mode == "pack_vi_shorts_fast":
+                  exp_langs = "en,vi" if has_full("en") else "vi"
+                  exp_shorts = ("en,vi" if has_full("en") else "vi") if (shorts_count > 0 and not is_trailer) else ""
+              else:
+                  exp_langs = "en,vi"
+                  exp_shorts = "en,vi" if (shorts_count > 0 and not is_trailer) else ""
+
+          cmd = [
+              "python3", "tools/postrender_audit.py",
+              "--output_dir", str(out_dir),
+              "--episode_name", ep_base,
+              "--expect_langs", exp_langs,
+              "--expect_shorts_langs", exp_shorts,
+          ]
+          if draft:
+              cmd.append("--draft")
+          if not is_fast and not is_marathon:
+              for m_path in (ep_dir / "manifest.json", ep_dir / "code" / "manifest.json"):
+                  if m_path.is_file() and '"export_srt": true' in m_path.read_text(encoding="utf-8", errors="replace"):
+                      cmd.append("--expect_srt")
+                      break
+
+          res = subprocess.run(cmd, encoding="utf-8", errors="replace")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"audit_rc={res.returncode}\n")
+          EOF
 
       - name: Push rendered output/ back to Google Drive (0 MB Artifact)
         run: |
@@ -378,5 +525,5 @@ jobs:
       - name: Enforce Post-Render Audit Verdict
         if: steps.post_audit.outputs.audit_rc != '0'
         run: |
-          echo "ERROR: v11.0 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
+          echo "ERROR: v12.0 Post-Render Audit FAILED. Check output/AUDIT_REPORT_v11.md and output/QC_Contact_Sheet.jpg on Google Drive."
           exit 1
