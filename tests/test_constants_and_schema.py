@@ -53,6 +53,7 @@ def test_schema_accepts_tap21_legacy_style_fields():
         "episode_id": "Tap_21_Thomas_Hunt_Morgan",
         "season": "Season_III",
         "version": "12.1-cinema-director-lock",
+        "allow_missing_intro": True,
         "outro": {"video_file": C.DEFAULT_OUTRO_VIDEO, "bgm_file": C.DEFAULT_OUTRO_BGM, "duration_s": 24.0},
         "scenes": [
             {
@@ -65,12 +66,16 @@ def test_schema_accepts_tap21_legacy_style_fields():
                 "id": "s01",
                 "bgm": "bgm_test.mp3",
                 "foley_lufs": -31.0,
+                "bgm_drop_s_en": 12.0,
+                "bgm_drop_s_vi": 12.5,
+                "bgm_swell_en": {"start_s": 5.0, "peak_s": 7.0, "hold_end_s": 9.0, "end_s": 11.5, "gain": 1.9},
                 "visual_beats": [
                     {
                         "type": "archival_callout",
                         "file": "plate.jpg",
                         "skip_lut": True,
                         "transition": "dissolve",
+                        "max_slow": 2.0,
                         "callouts": [
                             {"x": 0.36, "y": 0.72, "ty": 0.36, "label_en": "Bottles", "label_vi": "Chai"}
                         ],

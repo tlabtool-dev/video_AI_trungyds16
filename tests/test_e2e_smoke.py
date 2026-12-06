@@ -23,7 +23,7 @@ from factory.auditor import probe_media_streams, run_audit
 from factory.constants import DEFAULT_LUT_FILE, DEFAULT_OUTRO_BGM, DEFAULT_OUTRO_VIDEO, FINAL_AV_DRIFT_MAX_S
 from factory.episode_adapter import detect_episode_layout
 from factory.packager import main as packager_main
-from factory.renderer import main as renderer_main, make_video_clip_no_loop, resolve_file
+from factory.renderer import build_scene_audio, main as renderer_main, make_video_clip_no_loop, resolve_file
 from factory.validator import run_validation
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -228,4 +228,31 @@ def test_renderer_credit_drawtext_and_subdir_asset_resolution(tmp_path: Path):
     assert out_clip.is_file() and out_clip.stat().st_size > 1_000
     meta = probe_media_streams(out_clip)
     assert meta["has_video"] and meta["width"] == 1280 and meta["height"] == 720
+
+
+def test_renderer_max_slow_and_bgm_swell(tmp_path: Path):
+    ai_clip = tmp_path / "ai_ep24_test_nologo.mp4"
+    make_test_video(ai_clip, duration_s=3.0, width=1280, height=720, with_audio=False)
+    out_slow = tmp_path / "out_slow.mp4"
+    make_video_clip_no_loop(ai_clip, 5.5, out_slow, draft=True, skip_lut=True, max_slow=2.05)
+    assert out_slow.is_file()
+    assert abs(probe_media_streams(out_slow)["duration"] - 5.5) < 0.2
+
+    voice = tmp_path / "voice.mp3"
+    bgm = tmp_path / "bgm.mp3"
+    out_m4a = tmp_path / "mix.m4a"
+    make_test_audio(voice, duration_s=6.0, freq_hz=320)
+    make_test_audio(bgm, duration_s=12.0, freq_hz=220)
+    build_scene_audio(
+        voice,
+        bgm,
+        total_dur=10.0,
+        lead_in=0.0,
+        bgm_vol=0.32,
+        out_m4a=out_m4a,
+        bgm_swell={"start_s": 5.0, "peak_s": 6.2, "hold_end_s": 7.5, "end_s": 9.0, "gain": 1.9},
+    )
+    assert out_m4a.is_file() and out_m4a.stat().st_size > 1_000
+    m = probe_media_streams(out_m4a)
+    assert m["has_audio"] and abs(m["duration"] - 10.0) < 0.25
 

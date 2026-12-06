@@ -490,8 +490,12 @@ def validate_manifest(
     if not is_short:
         if has_prebuilt_intro:
             report.ok("Mandatory pre-built Intro present (is_prebuilt_intro: true).")
-        elif any(s.get("id") in ("s00", "s00_intro", "intro") for s in scenes) or bool(cfg.get("allow_missing_intro")):
+        elif bool(cfg.get("allow_missing_intro")) and any(s.get("id") in ("s00", "s00_intro", "intro") for s in scenes):
+            report.ok("In-manifest cold-open scene 's00' explicitly enabled via allow_missing_intro: true.")
+        elif any(s.get("id") in ("s00", "s00_intro", "intro") for s in scenes):
             report.warn("No separate is_prebuilt_intro: true; using cold-open scene 's00'.")
+        elif bool(cfg.get("allow_missing_intro")):
+            report.ok("Pre-built Intro explicitly waived via allow_missing_intro: true.")
         else:
             report.err("Missing mandatory Intro (neither is_prebuilt_intro: true nor s00 cold-open found).")
 

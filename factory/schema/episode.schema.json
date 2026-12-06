@@ -156,6 +156,7 @@
         "dur_s": { "type": "number", "exclusiveMinimum": 0.0 },
         "max_dur_s": { "type": "number", "minimum": 2.0 },
         "trim_start_s": { "type": "number", "minimum": 0.0 },
+        "max_slow": { "type": "number", "minimum": 1.0, "maximum": 2.25 },
         "focus_x": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
         "focus_y": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
         "max_zoom": { "type": "number", "minimum": 1.0, "maximum": 3.0 },
@@ -227,6 +228,11 @@
         "bgm_drop_en": { "type": "string" },
         "bgm_drop_vi": { "type": "string" },
         "bgm_drop_s": { "type": "number", "minimum": 0.0 },
+        "bgm_drop_s_en": { "type": "number", "minimum": 0.0 },
+        "bgm_drop_s_vi": { "type": "number", "minimum": 0.0 },
+        "bgm_swell": { "$ref": "#/$defs/bgmSwell" },
+        "bgm_swell_en": { "$ref": "#/$defs/bgmSwell" },
+        "bgm_swell_vi": { "$ref": "#/$defs/bgmSwell" },
         "show_chapter_title": { "type": "boolean" },
         "visual_beats": {
           "type": "array",
@@ -250,6 +256,18 @@
           }
         }
       ],
+      "additionalProperties": true
+    },
+    "bgmSwell": {
+      "type": "object",
+      "required": ["start_s", "peak_s", "hold_end_s", "end_s"],
+      "properties": {
+        "start_s": { "type": "number", "minimum": 0.0 },
+        "peak_s": { "type": "number", "minimum": 0.0 },
+        "hold_end_s": { "type": "number", "minimum": 0.0 },
+        "end_s": { "type": "number", "minimum": 0.0 },
+        "gain": { "type": "number", "minimum": 1.0, "maximum": 2.8 }
+      },
       "additionalProperties": true
     },
     "shortSpec": {

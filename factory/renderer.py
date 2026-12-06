@@ -957,18 +957,19 @@ def render_split_timeline_clip(beat: dict, lang: str, dur: float, out_mp4: Path,
 def make_video_clip_no_loop(
     vid_path: Path, dur: float, out_mp4: Path, grade: str = "", lut_path: Optional[Path] = None,
     credit: str = "", draft: bool = False, skip_lut: bool = False, trim_start_s: float = 0.0,
-    film_grain: bool = True,
+    film_grain: bool = True, max_slow: Optional[float] = None,
 ):
-    """v10.0 ZERO-LOOP 24fps clip normalizer with automatic Kodak 2383 LUT + subtle 35mm fine grain."""
+    """v13.1 ZERO-LOOP 24fps clip normalizer with configurable AI slow-motion, Kodak 2383 LUT, and 35mm fine grain."""
     native = probe_duration(vid_path)
     min_trim = MIN_TRIM_RULES.get(vid_path.name, 0.0)
     start_s = min(max(min_trim, trim_start_s), max(0.0, native - 1.5))
     avail = max(1.0, native - start_s - 0.12)
     slow_ratio = 1.0
     tpad_s = 0.0
-    max_slow = 1.85 if vid_path.name.lower().startswith("ai_") else 1.50
+    default_slow = 2.05 if vid_path.name.lower().startswith("ai_") else 1.50
+    max_slow_val = max(1.0, min(2.25, float(max_slow))) if max_slow is not None else default_slow
     if dur > avail + 0.02:
-        slow_ratio = min(max_slow, dur / avail)
+        slow_ratio = min(max_slow_val, dur / avail)
         if dur > avail * slow_ratio + 0.02:
             tpad_s = dur - avail * slow_ratio
     safe_dur = dur
@@ -1231,8 +1232,9 @@ def build_scene_audio(
     voice_mp3: Path, bgm_mp3: Path, total_dur: float, lead_in: float, bgm_vol: float, out_m4a: Path,
     foley_mp3: Optional[Path] = None, sfx_events: Optional[List[Tuple]] = None,
     bgm_drop_t: Optional[float] = None, foley_lufs: float = -25.0,
+    bgm_swell: Optional[Dict[str, float]] = None,
 ):
-    """v10.0 Mastering: BBC Horizon Voice (-16 LUFS), BGM 2.5kHz Pocket + Sidechain, Smooth Hard-Mute + 48Hz Sub-Bass, -31 LUFS Foley."""
+    """v13.1 Mastering: BBC Horizon Voice (-16 LUFS), BGM 2.5kHz Pocket + Sidechain, Optional Swell, Sub-Drop, Soft Foley."""
     delay_ms = int(round(lead_in * 1000))
     cmd = ["ffmpeg", "-y", "-nostdin", "-i", str(voice_mp3), "-stream_loop", "-1", "-i", str(bgm_mp3)]
 
@@ -1266,7 +1268,25 @@ def build_scene_audio(
         bgm_chain,
         f"[bgm_base][v_sc]sidechaincompress=threshold=0.03:ratio=2.8:attack=150:release=850:makeup=1.0[bgm_duck];",
     ]
-    mix_labels = ["[v_main]", "[bgm_duck]"]
+    bgm_out_label = "[bgm_duck]"
+    if isinstance(bgm_swell, dict):
+        sw_start = float(bgm_swell.get("start_s", -1.0))
+        sw_peak = float(bgm_swell.get("peak_s", sw_start + 1.5))
+        sw_hold_end = float(bgm_swell.get("hold_end_s", sw_peak + 1.5))
+        sw_end = float(bgm_swell.get("end_s", sw_hold_end + 2.0))
+        sw_gain = max(1.0, min(2.8, float(bgm_swell.get("gain", 1.85))))
+        if 0.0 <= sw_start < sw_peak <= sw_hold_end < sw_end <= total_dur and sw_gain > 1.01:
+            delta = sw_gain - 1.0
+            r_up = max(0.05, sw_peak - sw_start)
+            r_dn = max(0.05, sw_end - sw_hold_end)
+            sw_expr = (
+                f"if(between(t,{sw_start:.2f},{sw_peak:.2f}),1.0+{delta:.3f}*(t-{sw_start:.2f})/{r_up:.3f},"
+                f"if(between(t,{sw_peak:.2f},{sw_hold_end:.2f}),{sw_gain:.3f},"
+                f"if(between(t,{sw_hold_end:.2f},{sw_end:.2f}),{sw_gain:.3f}-{delta:.3f}*(t-{sw_hold_end:.2f})/{r_dn:.3f},1.0)))"
+            )
+            fc_parts.append(f"[bgm_duck]volume='{sw_expr}':eval=frame[bgm_swell];")
+            bgm_out_label = "[bgm_swell]"
+    mix_labels = ["[v_main]", bgm_out_label]
     next_idx = 2
 
     if foley_mp3 and foley_mp3.exists():
@@ -1681,6 +1701,7 @@ def render_language_scene(
                         skip_lut=bool(beat.get("skip_lut", False)),
                         trim_start_s=float(beat.get("trim_start_s", 0.0)),
                         film_grain=bool(beat.get("film_grain", True)),
+                        max_slow=beat.get("max_slow"),
                     )
             else:
                 bg_p = resolve_file(asset_dirs, beat.get("backdrop_video", ""))
@@ -1730,10 +1751,12 @@ def render_language_scene(
                 sfx_events.append((quill_p, b_start + 0.8, -7.5, min(4.5, max(2.2, b_dur - 1.5)), 2.2))
 
     a_scene = cache_dir / f"{sid}_{lang}_audio.m4a"
+    bgm_swell = sc.get(f"bgm_swell_{lang}") or sc.get("bgm_swell")
     build_scene_audio(
         voice_p, bgm_p, actual_dur, lead_in, float(sc.get("bgm_vol", 0.30)), a_scene,
         foley_mp3=foley_p, sfx_events=sfx_events, bgm_drop_t=bgm_drop_t,
         foley_lufs=float(sc.get("foley_lufs", -25.0)),
+        bgm_swell=bgm_swell,
     )
 
     v_mux = v_scene

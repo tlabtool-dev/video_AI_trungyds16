@@ -238,3 +238,33 @@ def test_validator_catches_stale_files_in_code_assets_and_file_vi_quality(tmp_pa
     assert any("_old_broken_map.mp4" in w for w in rep.warnings)
     assert any("tiny_vi.jpg" in e and "too tiny/broken" in e for e in rep.errors)
 
+
+def test_validator_allow_missing_intro_with_s00_passes_strict(tmp_path: Path):
+    ep = _build_valid_v2_episode(tmp_path)
+    for fn in ("ep23_intro_en.mp4", "ep23_intro_vi.mp4"):
+        (ep / "assets" / fn).unlink()
+    cfg = json.loads((ep / "episode.json").read_text(encoding="utf-8"))
+    cfg["allow_missing_intro"] = True
+    cfg["scenes"][0] = {
+        "id": "s00",
+        "bgm": "bgm_act1.mp3",
+        "lead_in_s": 0.4,
+        "breathe_s": 0.6,
+        "voice_en": "s01_en.mp3",
+        "voice_vi": "s01_vi.mp3",
+        "visual_beats": [
+            {
+                "type": "portrait_25d",
+                "is_portrait": True,
+                "file": "ep23_portrait.jpg",
+                "credit": "Test Subject · Archive",
+                "transition": "dissolve",
+            }
+        ],
+    }
+    (ep / "episode.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    rc, rep = run_validation(ep, fix=True, strict=True)
+    assert rc == 0, f"errors={rep.errors} warnings={rep.warnings}"
+    assert any("allow_missing_intro: true" in p for p in rep.passes)
+
